@@ -287,3 +287,37 @@ def test_mapped_matrix_parameters_match_individual_distributions(family, vary):
             locations, scales
         )
         assert_allclose(actual, expected, rtol=5e-5, atol=5e-5)
+
+
+def test_lowrank_mean_broadcasts_covariance_batch_dimensions():
+    loc = jnp.array([1.0, 3.0, 5.0])
+    factor = jnp.array([[[0.1], [0.2], [0.3]], [[0.4], [0.5], [0.6]]])
+
+    def make(offset):
+        return dist.LowRankMultivariateNormal(loc + offset, factor, jnp.ones(3))
+
+    native = make(0.0)
+    assert_array_equal(native.mean, jnp.broadcast_to(loc, (2, 3)))
+    offsets = jnp.array([0.0, 10.0, 20.0, 30.0])
+    mapped = jax.vmap(make)(offsets)
+    expected = jnp.broadcast_to(loc + offsets[:, None, None], (4, 2, 3))
+    assert_array_equal(mapped.mean, expected)
+    assert_array_equal(jax.vmap(lambda d: d.mean)(mapped), expected)
+
+
+def test_soft_laplace_moments_broadcast_all_parameter_batch_dimensions():
+    loc = jnp.array([1.0, 3.0, 5.0])
+    scale = jnp.array([[0.5], [2.0]])
+
+    def make(offset):
+        return dist.SoftLaplace(loc + offset, scale)
+
+    native = make(0.0)
+    expected_variance = jnp.broadcast_to((jnp.pi / 2 * scale) ** 2, (2, 3))
+    assert_array_equal(native.mean, jnp.broadcast_to(loc, (2, 3)))
+    assert_allclose(native.variance, expected_variance)
+    offsets = jnp.array([0.0, 10.0, 20.0, 30.0])
+    mapped = jax.vmap(make)(offsets)
+    expected_mean = jnp.broadcast_to(loc + offsets[:, None, None], (4, 2, 3))
+    assert_array_equal(mapped.mean, expected_mean)
+    assert_allclose(mapped.variance, jnp.broadcast_to(expected_variance, (4, 2, 3)))

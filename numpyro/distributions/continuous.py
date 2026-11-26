@@ -4223,7 +4223,7 @@ class LowRankMultivariateNormal(Distribution):
 
     @property
     def mean(self) -> Array:
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape + self.event_shape)
 
     @lazy_property
     def variance(self) -> Array:
@@ -4729,7 +4729,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathbb{E}[X] = \mu
         """
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape)
 
     @property
     def variance(self) -> Array:
@@ -4738,7 +4738,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathrm{Var}[X] = \left(\frac{\pi \sigma}{2}\right)^{2}
         """
-        return jnp.asarray((jnp.pi / 2 * self.scale) ** 2)
+        return jnp.broadcast_to((jnp.pi / 2 * self.scale) ** 2, self.batch_shape)
 
 
 class StudentT(Distribution):

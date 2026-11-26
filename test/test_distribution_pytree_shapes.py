@@ -148,6 +148,29 @@ def test_mapped_wrapper_operations(kind, mapped_size, sample_shape):
     assert_array_equal(mapped.support(values), jnp.ones(expected.shape, dtype=bool))
 
 
+def test_nested_expansion_samples_independent_noise():
+    loc = jnp.arange(6.0).reshape(3, 1, 2)
+    scale = jnp.array([0.7, 1.2])
+
+    def make(x):
+        return dist.Normal(x, scale).expand((5, 2)).expand((4, 5, 2))
+
+    d = jax.vmap(make)(loc)
+    assert d.batch_shape == (3, 4, 5, 2)
+    assert d.base_dist.batch_shape == (3, 1, 1, 2)
+    with pytest.raises(ValueError, match="Cannot broadcast"):
+        d.expand((3, 4, 1, 2))
+
+    key = random.key(17)
+    samples = d.sample(key, (1024,))
+    assert_array_equal(samples, d.sample(key, (1024,)))
+    noise = (samples[:, 1, :, :, 0] - loc[1, 0, 0]) / scale[0]
+    noise = np.asarray(noise).reshape(1024, 20)
+    assert_allclose(noise.mean(axis=0), 0, atol=0.18)
+    assert_allclose(noise.var(axis=0), 1, atol=0.22)
+    assert_allclose(np.corrcoef(noise, rowvar=False), np.eye(20), atol=0.18)
+
+
 @pytest.mark.parametrize("expansion_size", [3, 4])
 @pytest.mark.parametrize("other_expanded", [False, True])
 def test_expanded_kl_preserves_axis_meaning(expansion_size, other_expanded):

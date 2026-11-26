@@ -35,6 +35,7 @@ TRANSFORM_BATCH = 16384
 DIRICHLET_BATCH = 16384
 PYTHON_REPEATS = 10000
 CONSTRUCTION_REPEATS = 1000
+EAGER_OPERATION_REPEATS = 100
 
 
 def _jit_call(fn, *args):
@@ -89,6 +90,21 @@ def normal_eager_construction():
             d = dist.Normal(loc, scale)
             total += len(d.batch_shape) + len(d.event_shape)
         return total
+
+    return run
+
+
+@benchmark(suite="distributions", warm_repeats=20)
+def transformed_eager_log_prob():
+    """Evaluate a broadcast transformed Normal density 100 times without jit."""
+    loc, scale = jnp.zeros((8, 4)), jnp.ones((1, 4))
+    base = dist.Normal(loc, scale, validate_args=False).to_event(1)
+    d = dist.TransformedDistribution(
+        base, AffineTransform(0.2, 1.1), validate_args=False
+    )
+
+    def run():
+        return tuple(d.log_prob(loc) for _ in range(EAGER_OPERATION_REPEATS))
 
     return run
 
