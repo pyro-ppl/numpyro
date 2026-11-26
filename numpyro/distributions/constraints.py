@@ -475,7 +475,8 @@ class _IndependentConstraint(Constraint[NumLikeT]):
             )
         # Reducing explicit axes also supports empty batch dimensions, for which
         # reshaping to (..., -1) cannot infer the flattened event size.
-        return jnp.all(result, axis=tuple(range(-self.reinterpreted_batch_ndims, 0)))
+        xp = np if isinstance(result, np.ndarray) else jnp
+        return xp.all(result, axis=tuple(range(-self.reinterpreted_batch_ndims, 0)))
 
     def __repr__(self) -> str:
         return "{}({}, {})".format(
@@ -796,7 +797,14 @@ class _Interval(Constraint[NumLike]):
         self.upper_bound = upper_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = (
+            jnp
+            if any(
+                isinstance(value, jax.Array)
+                for value in (x, self.lower_bound, self.upper_bound)
+            )
+            else np
+        )
         return xp.greater_equal(x, self.lower_bound) & xp.less_equal(
             x, self.upper_bound
         )

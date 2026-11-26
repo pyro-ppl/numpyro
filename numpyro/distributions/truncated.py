@@ -1057,9 +1057,8 @@ class RightTruncatedGamma(Distribution):
 
     arg_constraints = {"high": constraints.positive}
     reparametrized_params = ["high"]
-    _support: constraints.Constraint
     supported_types = (Gamma,)
-    pytree_data_fields = ("base_dist", "high", "_support")
+    pytree_data_fields = ("base_dist", "high")
 
     def __init__(
         self,
@@ -1072,14 +1071,11 @@ class RightTruncatedGamma(Distribution):
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(high))
         self.base_dist: Gamma = base_dist._with_batch_ndims(len(batch_shape))
         (self.high,) = promote_shapes(high, shape=batch_shape)
-        self._support = constraints.interval(
-            jnp.zeros_like(self.high), cast(NumLike, self.high)
-        )
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> Constraint:
-        return self._support
+        return constraints.interval(0.0, cast(NumLike, self.high))
 
     @lazy_property
     def _normalizer(self):

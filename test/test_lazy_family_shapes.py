@@ -73,6 +73,19 @@ def test_expansion_preserves_concrete_enumeration_bounds_under_jit(make):
     assert_array_equal(enumerate_expanded(), expected)
 
 
+def test_mapped_right_truncated_gamma_support_with_concrete_value():
+    high = jnp.array([[1.0, 3.0], [2.0, 1.0], [4.0, 5.0]])
+    value = np.full((3, 2), 1.5)
+    mapped = jax.vmap(
+        lambda bound: dist.RightTruncatedGamma(
+            dist.Gamma(2.0, 1.0), bound, validate_args=True
+        )
+    )(high)
+    mask, log_prob = jax.jit(lambda d: (d.support(value), d.log_prob(value)))(mapped)
+    assert_array_equal(mask, value <= high)
+    assert_array_equal(jnp.isfinite(log_prob), mask)
+
+
 @pytest.mark.parametrize(
     "family", ["MultinomialProbs", "MultinomialLogits", "DirichletMultinomial"]
 )

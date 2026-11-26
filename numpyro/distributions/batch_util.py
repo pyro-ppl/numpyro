@@ -413,7 +413,6 @@ def _vmap_over_left_truncated_gamma(dist: LeftTruncatedGamma, low=None):
 def _vmap_over_right_truncated_gamma(dist: RightTruncatedGamma, high=None):
     dist_axes = _default_vmap_over(dist, high=high)
     dist_axes.base_dist = None
-    dist_axes._support = vmap_over(dist._support, lower_bound=None, upper_bound=high)
     return dist_axes
 
 
