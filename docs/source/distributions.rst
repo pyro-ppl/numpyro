@@ -2,7 +2,7 @@ Distributions
 =============
 
 Distributions and JAX transformations
-------------------------------------
+-------------------------------------
 
 Distributions are JAX pytrees. Numerical parameters are leaves, so a
 distribution can be returned from ``jax.jit``, ``jax.vmap``, or ``jax.lax.scan``.
