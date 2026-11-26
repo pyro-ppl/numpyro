@@ -4615,10 +4615,6 @@ def _get_vmappable_dist_init_params(jax_dist, *, include_generic=False):
                 # semantics for selective custom output axes.
                 return []
             vmap_over_parameters = set(jax_dist.arg_constraints)
-            if jax_dist in (dist.MultinomialProbs, dist.MultinomialLogits):
-                # These fixtures omit total_count_max. Dynamic count coverage
-                # with an explicit sampler bound lives in test_lazy_family_shapes.
-                vmap_over_parameters.discard("total_count")
         else:
             vmap_over_parameters = list(inspect.signature(dispatch).parameters)[1:]
         return list(
@@ -4665,8 +4661,18 @@ def test_vmap_dist(jax_dist, sp_dist, params):
         pytest.skip("Parameter-free explicit shapes need a separate batching policy")
     assert vmappable_param_idxs, f"Missing vmap parameter coverage for {jax_dist}"
 
+    kwargs = {}
+    if jax_dist in (
+        dist.DirichletMultinomial,
+        dist.MultinomialProbs,
+        dist.MultinomialLogits,
+    ):
+        # Sampling inside vmap needs the same static upper bound on both sides
+        # of the round trip, including when the count itself is mapped.
+        kwargs["total_count_max"] = int(np.max(params[1]))
+
     def make_jax_dist(*params):
-        return jax_dist(*params)
+        return jax_dist(*params, **kwargs)
 
     def sample(d: dist.Distribution):
         return d.sample(random.key(0))

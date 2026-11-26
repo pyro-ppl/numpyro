@@ -443,8 +443,12 @@ def _vmap_over_beta_binomial(
 
 
 @vmap_over.register
-def _vmap_over_dirichlet_multinomial(dist: DirichletMultinomial, concentration=None):
-    dist_axes = _default_vmap_over(dist, concentration=concentration)
+def _vmap_over_dirichlet_multinomial(
+    dist: DirichletMultinomial, concentration=None, total_count=None
+):
+    dist_axes = _default_vmap_over(
+        dist, concentration=concentration, total_count=total_count
+    )
     dist_axes._dirichlet = vmap_over(dist._dirichlet, concentration=concentration)
     return dist_axes
 

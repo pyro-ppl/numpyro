@@ -11,6 +11,7 @@ from jax import random
 import jax.numpy as jnp
 
 import numpyro.distributions as dist
+from numpyro.distributions.batch_util import vmap_over
 
 
 @pytest.mark.parametrize(
@@ -40,6 +41,19 @@ def test_mapped_multinomial_counts(family):
     samples = jax.jit(lambda d, key: d.sample(key, (4,)))(mapped, random.key(0))
     assert samples.shape == (4, 3, 2)
     assert_array_equal(samples.sum(-1), jnp.broadcast_to(counts, (4, 3)))
+
+
+def test_dirichlet_multinomial_custom_count_axes():
+    def make(count):
+        return dist.DirichletMultinomial(
+            jnp.array([0.25, 0.75]), count, total_count_max=5
+        )
+
+    counts = jnp.array([1, 3, 5])
+    axes = vmap_over(make(1), total_count=0)
+    mapped = jax.vmap(make, out_axes=axes)(counts)
+    actual = jax.vmap(lambda d: d.mean, in_axes=(axes,))(mapped)
+    assert_allclose(actual, counts[:, None] * jnp.array([0.25, 0.75]))
 
 
 @pytest.mark.parametrize(
