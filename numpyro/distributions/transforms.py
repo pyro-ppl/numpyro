@@ -3,6 +3,7 @@
 
 
 import copy
+from functools import partial
 import math
 from typing import Generic, Optional, Sequence, Tuple, Union, cast
 import warnings
@@ -1061,6 +1062,11 @@ class L1BallTransform(ParameterFreeTransform[NonScalarArray]):
         return stick_breaking_logdet + tanh_logdet
 
 
+_solve_lower_triangular = jnp.vectorize(
+    partial(solve_triangular, lower=True), signature="(n,n),(n)->(n)"
+)
+
+
 class LowerCholeskyAffine(Transform[NonScalarArray]):
     r"""
     Transform via the mapping :math:`y = loc + scale\_tril\ @\ x`.
@@ -1115,6 +1121,10 @@ class LowerCholeskyAffine(Transform[NonScalarArray]):
 
     def _inverse(self, y: NonScalarArray) -> NonScalarArray:
         y = y - self.loc
+        if self.scale_tril.shape[:-2] != y.shape[:-1]:
+            # Older supported JAX versions require identical batch dimensions
+            # for triangular solves. Map the vector solve over broadcast axes.
+            return _solve_lower_triangular(self.scale_tril, y)
         return jnp.squeeze(
             solve_triangular(self.scale_tril, y[..., jnp.newaxis], lower=True),
             axis=-1,

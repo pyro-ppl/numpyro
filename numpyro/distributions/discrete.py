@@ -48,6 +48,7 @@ from numpyro.distributions.util import (
     categorical,
     clamp_probs,
     lazy_property,
+    log1mexp,
     multinomial,
     promote_shapes,
     promote_to_inexact,
@@ -2272,7 +2273,7 @@ class HurdleProbs(Distribution):
         log_p0 = jnp.asarray(
             self.base_dist.log_prob(jnp.zeros((), dtype=jnp.result_type(int)))
         )
-        return jax.nn.log1mexp(-log_p0)
+        return log1mexp(log_p0)
 
     def _log_gate(self) -> Array:
         return jnp.log(self.gate)
