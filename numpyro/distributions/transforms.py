@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import copy
 import math
 from typing import Generic, Optional, Sequence, Tuple, Union, cast
 import warnings
@@ -31,6 +32,7 @@ from numpyro.distributions.util import (
     add_diag,
     array_equiv,
     matrix_to_tril_vec,
+    promote_shapes,
     signed_stick_breaking_tril,
     sum_rightmost,
     vec_to_tril_matrix,
@@ -125,6 +127,15 @@ class Transform(Generic[NumLikeT]):
         """
         return shape
 
+    def _with_shape(self, shape: tuple[int, ...]) -> "Transform":
+        """Align parameter ranks when constructing a transformed distribution.
+
+        Implementations add singleton axes without materializing broadcast
+        copies. PyTree reconstruction never calls this method. Custom transforms
+        retain their representation unless they opt in by overriding it.
+        """
+        return self
+
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         """
         Infers the shapes of the inverse computation, given the output shape.
@@ -183,6 +194,15 @@ class _InverseTransform(Transform[NumLike]):
     def __init__(self, transform: Transform):
         super().__init__()
         self._inv = transform
+
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = self._inv._with_shape(self.forward_shape(shape))
+        if result._inv is self._inv:
+            result._inv = copy.copy(result._inv)
+        if not isinstance(result._inv, _InverseTransform):
+            result._inv._inv = weakref.ref(result)
+        return result
 
     @property
     def domain(self) -> Constraint:
@@ -298,12 +318,21 @@ class AffineTransform(Transform[NumLike]):
     def log_abs_det_jacobian(
         self, x: NumLike, y: NumLike, intermediates: Optional[PyTree] = None
     ) -> NumLike:
-        return jnp.broadcast_to(jnp.log(jnp.abs(self.scale)), jnp.shape(x))
+        return jnp.broadcast_to(
+            jnp.log(jnp.abs(self.scale)), self.forward_shape(jnp.shape(x))
+        )
 
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         return lax.broadcast_shapes(
             shape, getattr(self.loc, "shape", ()), getattr(self.scale, "shape", ())
         )
+
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.loc, result.scale = promote_shapes(self.loc, self.scale, shape=shape)
+        result._domain = self.domain._with_shape(shape)
+        return result
 
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         return lax.broadcast_shapes(
@@ -345,6 +374,17 @@ def _get_compose_transform_output_event_dim(parts):
 
 
 class ComposeTransform(Transform[NumLike]):
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        parts = []
+        for part in self.parts:
+            part = part._with_shape(shape)
+            parts.append(part)
+            shape = part.forward_shape(shape)
+        result.parts = parts
+        return result
+
     def __init__(self, parts: Sequence[Transform]) -> None:
         self.parts = parts
 
@@ -488,6 +528,64 @@ class CatTransform(Transform[NonScalarArray]):
         self.lengths = tuple(lengths)
         self.dim = dim
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.dim = self.dim if self.dim < 0 else self.dim - len(shape)
+        parts = []
+        for part, length in zip(self.transforms, self.lengths):
+            part_shape = list(shape)
+            part_shape[self.dim] = length
+            parts.append(part._with_shape(tuple(part_shape)))
+        result.transforms = tuple(parts)
+        return result
+
+    def _transform_shape(
+        self, shape: tuple[int, ...], inverse: bool
+    ) -> tuple[int, ...]:
+        dim = self.dim if self.dim < 0 else self.dim - len(shape)
+        if not -len(shape) <= dim < 0:
+            raise ValueError(f"dim {self.dim} out of range for shape {shape}")
+        if shape[dim] != self.length:
+            raise ValueError(
+                f"shape[{self.dim}] = {shape[dim]} must equal "
+                f"the sum of lengths {self.length}"
+            )
+        shapes = []
+        for part, length in zip(self.transforms, self.lengths):
+            part_shape = list(shape)
+            part_shape[dim] = length
+            transform_shape = part.inverse_shape if inverse else part.forward_shape
+            part_shape = list(transform_shape(tuple(part_shape)))
+            if len(part_shape) < -dim or part_shape[dim] != length:
+                raise ValueError("CatTransform parts must preserve their slice lengths")
+            part_shape[dim] = 1
+            shapes.append(tuple(part_shape))
+        result = list(lax.broadcast_shapes(*shapes))
+        result[dim] = self.length
+        return tuple(result)
+
+    def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return self._transform_shape(shape, inverse=False)
+
+    def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return self._transform_shape(shape, inverse=True)
+
+    @staticmethod
+    def _concatenate(values: list[NumLike], dim: int) -> NonScalarArray:
+        # A parameterized part may add batch axes that the other parts lack.
+        shapes = []
+        for value in values:
+            shape = list(jnp.shape(value))
+            shape[dim] = 1
+            shapes.append(tuple(shape))
+        common_shape = list(lax.broadcast_shapes(*shapes))
+        broadcast_values = []
+        for value in values:
+            common_shape[dim] = jnp.shape(value)[dim]
+            broadcast_values.append(jnp.broadcast_to(value, tuple(common_shape)))
+        return jnp.concatenate(broadcast_values, axis=dim)
+
     @property
     def length(self) -> int:
         return sum(self.lengths)
@@ -528,21 +626,23 @@ class CatTransform(Transform[NonScalarArray]):
         return values
 
     def __call__(self, x: NonScalarArray) -> NonScalarArray:
-        return jnp.concatenate(
+        dim = self.dim if self.dim < 0 else self.dim - x.ndim
+        return self._concatenate(
             [
                 transform(value)
                 for transform, value in zip(self.transforms, self._slices(x))
             ],
-            axis=self.dim,
+            dim,
         )
 
     def _inverse(self, y: NonScalarArray) -> NonScalarArray:
-        return jnp.concatenate(
+        dim = self.dim if self.dim < 0 else self.dim - y.ndim
+        return self._concatenate(
             [
                 transform.inv(value)
                 for transform, value in zip(self.transforms, self._slices(y))
             ],
-            axis=self.dim,
+            dim,
         )
 
     def log_abs_det_jacobian(
@@ -576,7 +676,7 @@ class CatTransform(Transform[NonScalarArray]):
             dim -= jnp.ndim(x)
         dim += event_dim
         if dim < 0:
-            return jnp.concatenate(logdetjacs, axis=dim)
+            return self._concatenate(logdetjacs, dim)
         return sum(logdetjacs)
 
     def call_with_intermediates(
@@ -588,7 +688,8 @@ class CatTransform(Transform[NonScalarArray]):
             value, intermediate = transform.call_with_intermediates(value)
             values.append(value)
             intermediates.append(intermediate)
-        return jnp.concatenate(values, axis=self.dim), intermediates
+        dim = self.dim if self.dim < 0 else self.dim - x.ndim
+        return self._concatenate(values, dim), intermediates
 
     def tree_flatten(self):
         return (self.transforms,), (
@@ -769,6 +870,12 @@ class ExpTransform(Transform[NumLike]):
     def __init__(self, domain: Constraint = constraints.real):
         self._domain = domain
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result._domain = self.domain._with_shape(shape)
+        return result
+
     @property
     def domain(self) -> Constraint:
         return self._domain
@@ -877,6 +984,12 @@ class IndependentTransform(Transform[NumLike]):
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         return self.base_transform.forward_shape(shape)
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.base_transform = self.base_transform._with_shape(shape)
+        return result
+
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         return self.base_transform.inverse_shape(shape)
 
@@ -973,6 +1086,13 @@ class LowerCholeskyAffine(Transform[NonScalarArray]):
     domain = constraints.real_vector
     codomain = constraints.real_vector
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.loc = promote_shapes(self.loc, shape=shape)[0]
+        result.scale_tril = promote_shapes(self.scale_tril, shape=shape + (1,))[0]
+        return result
+
     def __init__(self, loc: NonScalarArray, scale_tril: NonScalarArray):
         if jnp.ndim(scale_tril) < 2:
             raise ValueError(
@@ -1007,7 +1127,7 @@ class LowerCholeskyAffine(Transform[NonScalarArray]):
     ) -> NumLike:
         return jnp.broadcast_to(
             jnp.log(jnp.diagonal(self.scale_tril, axis1=-2, axis2=-1)).sum(-1),
-            jnp.shape(x)[:-1],
+            self.forward_shape(jnp.shape(x))[:-1],
         )
 
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
@@ -1158,17 +1278,33 @@ class PermuteTransform(Transform[NonScalarArray]):
     def __init__(self, permutation: NonScalarArray) -> None:
         self.permutation = permutation
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.permutation = promote_shapes(self.permutation, shape=shape)[0]
+        return result
+
+    def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        permutation_shape = jnp.shape(self.permutation)
+        if not shape or not permutation_shape:
+            raise ValueError("A permutation and its input must have at least one axis.")
+        if shape[-1] != permutation_shape[-1]:
+            raise ValueError("The permutation length must match the input event size.")
+        return lax.broadcast_shapes(shape[:-1], permutation_shape[:-1]) + shape[-1:]
+
+    def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return self.forward_shape(shape)
+
     def __call__(self, x: NonScalarArray) -> NonScalarArray:
-        return x[..., self.permutation]
+        shape = self.forward_shape(jnp.shape(x))
+        permutation = jnp.broadcast_to(self.permutation, shape)
+        return jnp.take_along_axis(jnp.broadcast_to(x, shape), permutation, axis=-1)
 
     def _inverse(self, y: NonScalarArray) -> NonScalarArray:
-        size = self.permutation.size
-        permutation_inv: NonScalarArray = (
-            jnp.zeros(size, dtype=jnp.result_type(int))
-            .at[self.permutation]
-            .set(jnp.arange(size))
-        )
-        return y[..., permutation_inv]
+        shape = self.inverse_shape(jnp.shape(y))
+        permutation_inv = jnp.argsort(self.permutation, axis=-1)
+        permutation_inv = jnp.broadcast_to(permutation_inv, shape)
+        return jnp.take_along_axis(jnp.broadcast_to(y, shape), permutation_inv, axis=-1)
 
     def log_abs_det_jacobian(
         self,
@@ -1176,7 +1312,7 @@ class PermuteTransform(Transform[NonScalarArray]):
         y: NonScalarArray,
         intermediates: Optional[PyTree] = None,
     ) -> NumLike:
-        return jnp.full(jnp.shape(x)[:-1], 0.0)
+        return jnp.zeros(self.forward_shape(jnp.shape(x))[:-1])
 
     def tree_flatten(self):
         return (self.permutation,), (("permutation",), dict())
@@ -1193,6 +1329,12 @@ class PowerTransform(Transform[NumLike]):
 
     def __init__(self, exponent: NumLike) -> None:
         self.exponent = exponent
+
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.exponent = promote_shapes(self.exponent, shape=shape)[0]
+        return result
 
     def __call__(self, x: NumLike) -> NumLike:
         return jnp.power(x, self.exponent)
@@ -1272,6 +1414,12 @@ class SimplexToOrderedTransform(Transform[NonScalarArray]):
     def __init__(self, anchor_point: ArrayLike = 0.0) -> None:
         self.anchor_point = anchor_point
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.anchor_point = promote_shapes(self.anchor_point, shape=shape[:-1])[0]
+        return result
+
     def __call__(self, x: NonScalarArray) -> NonScalarArray:
         s = jnp.cumsum(x[..., :-1], axis=-1)
         y = logit(s) + jnp.expand_dims(self.anchor_point, -1)
@@ -1305,10 +1453,12 @@ class SimplexToOrderedTransform(Transform[NonScalarArray]):
         return array_equiv(self.anchor_point, other.anchor_point, static=static)
 
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
-        return shape[:-1] + (shape[-1] - 1,)
+        batch_shape = lax.broadcast_shapes(shape[:-1], jnp.shape(self.anchor_point))
+        return batch_shape + (shape[-1] - 1,)
 
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
-        return shape[:-1] + (shape[-1] + 1,)
+        batch_shape = lax.broadcast_shapes(shape[:-1], jnp.shape(self.anchor_point))
+        return batch_shape + (shape[-1] + 1,)
 
 
 def _softplus_inv(y: NumLike) -> NumLike:
@@ -1789,6 +1939,28 @@ class RecursiveLinearTransform(Transform[NonScalarArray]):
     domain = constraints.real_matrix
     codomain = constraints.real_matrix
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.initial_value = promote_shapes(
+            self.initial_value, shape=shape[:-2] + shape[-1:]
+        )[0]
+        result.transition_matrix = promote_shapes(
+            self.transition_matrix, shape=shape[:-2] + shape[-1:] * 2
+        )[0]
+        return result
+
+    def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        if len(shape) < 2:
+            raise ValueError("Too few dimensions on input")
+        batch_shape = lax.broadcast_shapes(
+            shape[:-2], self.transition_matrix.shape[:-2], self.initial_value.shape[:-1]
+        )
+        return batch_shape + shape[-2:]
+
+    def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return self.forward_shape(shape)
+
     def __init__(
         self,
         transition_matrix: NonScalarArray,
@@ -1836,6 +2008,7 @@ class RecursiveLinearTransform(Transform[NonScalarArray]):
 
     def _inverse(self, y: NonScalarArray) -> NonScalarArray:
         # Move the time axis to the first position so we can scan over it in reverse.
+        y = jnp.broadcast_to(y, self.inverse_shape(y.shape))
         sample_shape = y.shape[:-2]
         y = jnp.moveaxis(y, -2, 0)
 
@@ -1856,7 +2029,7 @@ class RecursiveLinearTransform(Transform[NonScalarArray]):
         y: NonScalarArray,
         intermediates: Optional[PyTree] = None,
     ) -> NumLike:
-        return jnp.zeros_like(x, shape=x.shape[:-2])
+        return jnp.zeros_like(x, shape=self.forward_shape(x.shape)[:-2])
 
     def tree_flatten(self):
         return (self.transition_matrix, self.initial_value), (
