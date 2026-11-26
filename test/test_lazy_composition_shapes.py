@@ -12,6 +12,7 @@ from jax import random
 import jax.numpy as jnp
 
 import numpyro.distributions as dist
+from numpyro.distributions.batch_util import vmap_over
 
 
 @pytest.mark.parametrize("family", ["same", "general"])
@@ -130,3 +131,29 @@ def test_mixture_alignment_preserves_inputs_and_validation():
     assert shared.__dict__ == original
     assert shared.batch_shape == ()
     assert mixture.component_distributions[0].loc.shape == (1,)
+
+
+@pytest.mark.parametrize("parameter", ["correlation_matrix", "correlation_cholesky"])
+def test_copula_selective_correlation_axis(parameter):
+    rho = jnp.array([-0.3, 0.2, 0.7])
+    ones, zeros = jnp.ones_like(rho), jnp.zeros_like(rho)
+    if parameter == "correlation_matrix":
+        matrices = jnp.array([[ones, rho], [rho, ones]]).swapaxes(-1, -2)
+    else:
+        matrices = jnp.array([[ones, zeros], [rho, jnp.sqrt(1 - rho**2)]]).swapaxes(
+            -1, -2
+        )
+
+    def make(matrix):
+        return dist.GaussianCopula(
+            dist.Normal(jnp.array([0.2, -0.4]), 1.0), **{parameter: matrix}
+        )
+
+    axes = vmap_over(make(matrices[:, 0]), **{parameter: 1})
+    container = jax.vmap(make, in_axes=1, out_axes=axes)(matrices)
+    value = jnp.array([0.1, 0.6])
+    actual = jax.vmap(lambda d: d.log_prob(value), in_axes=(axes,))(container)
+    expected = jax.vmap(lambda matrix: make(matrix).log_prob(value), in_axes=1)(
+        matrices
+    )
+    assert_allclose(actual, expected, rtol=1e-6)

@@ -201,12 +201,13 @@ def _vmap_over_gaussian_copula(
     dist_axes = _default_vmap_over(
         dist, marginal_dist=marginal_dist, correlation_matrix=correlation_matrix
     )
+    correlation_axis = (
+        correlation_matrix if correlation_matrix is not None else correlation_cholesky
+    )
     dist_axes.base_dist = vmap_over(
         dist.base_dist,
-        loc=correlation_matrix if correlation_matrix == 0 else correlation_cholesky,
-        scale_tril=correlation_matrix
-        if correlation_matrix == 0
-        else correlation_cholesky,
+        loc=correlation_axis,
+        scale_tril=correlation_axis,
         covariance_matrix=correlation_matrix,
     )
     return dist_axes
