@@ -69,6 +69,14 @@ class LeftTruncatedDistribution(Distribution):
         base returns ``nan`` and any other base raises ``NotImplementedError``.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     # [-inf, inf): -inf truncates nothing; +inf would leave an empty support.
     arg_constraints = {"low": constraints.less_than(float("inf"))}
     reparametrized_params = ["low"]
@@ -93,9 +101,9 @@ class LeftTruncatedDistribution(Distribution):
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(low))
         self.base_dist: Union[
             Cauchy, Laplace, Logistic, Normal, SoftLaplace, StudentT
-        ] = jax.tree.map(lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist)
+        ] = base_dist._with_batch_ndims(len(batch_shape))
         (self.low,) = promote_shapes(low, shape=batch_shape)
-        self._support = constraints.greater_than_eq(cast(NumLike, low))
+        self._support = constraints.greater_than_eq(cast(NumLike, self.low))
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -217,6 +225,14 @@ class RightTruncatedDistribution(Distribution):
         base returns ``nan`` and any other base raises ``NotImplementedError``.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("high", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     # (-inf, inf]: +inf truncates nothing; -inf would leave an empty support.
     arg_constraints = {"high": constraints.greater_than(-float("inf"))}
     reparametrized_params = ["high"]
@@ -241,9 +257,9 @@ class RightTruncatedDistribution(Distribution):
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(high))
         self.base_dist: Union[
             Cauchy, Laplace, Logistic, Normal, SoftLaplace, StudentT
-        ] = jax.tree.map(lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist)
+        ] = base_dist._with_batch_ndims(len(batch_shape))
         (self.high,) = promote_shapes(high, shape=batch_shape)
-        self._support = constraints.less_than_eq(cast(NumLike, high))
+        self._support = constraints.less_than_eq(cast(NumLike, self.high))
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -345,6 +361,14 @@ class TwoSidedTruncatedDistribution(Distribution):
         base returns ``nan`` and any other base raises ``NotImplementedError``.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0), ("high", 0))
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {
         "low": constraints.dependent(is_discrete=False, event_dim=0),
         "high": constraints.dependent(is_discrete=False, event_dim=0),
@@ -374,10 +398,12 @@ class TwoSidedTruncatedDistribution(Distribution):
         )
         self.base_dist: Union[
             Cauchy, Laplace, Logistic, Normal, SoftLaplace, StudentT
-        ] = jax.tree.map(lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist)
+        ] = base_dist._with_batch_ndims(len(batch_shape))
         (self.low,) = promote_shapes(low, shape=batch_shape)
         (self.high,) = promote_shapes(high, shape=batch_shape)
-        self._support = constraints.interval(cast(NumLike, low), cast(NumLike, high))
+        self._support = constraints.interval(
+            cast(NumLike, self.low), cast(NumLike, self.high)
+        )
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -874,6 +900,14 @@ class LeftTruncatedGamma(Distribution):
         ``jax_enable_x64`` for such configurations.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"low": constraints.greater_than_eq(0.0)}
     reparametrized_params = ["low"]
     _support: constraints.Constraint
@@ -889,11 +923,9 @@ class LeftTruncatedGamma(Distribution):
     ):
         assert isinstance(base_dist, self.supported_types)
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(low))
-        self.base_dist: Gamma = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist: Gamma = base_dist._with_batch_ndims(len(batch_shape))
         (self.low,) = promote_shapes(low, shape=batch_shape)
-        self._support = constraints.greater_than_eq(cast(NumLike, low))
+        self._support = constraints.greater_than_eq(cast(NumLike, self.low))
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -1015,6 +1047,14 @@ class RightTruncatedGamma(Distribution):
         ``jax_enable_x64`` for such configurations.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("high", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"high": constraints.positive}
     reparametrized_params = ["high"]
     _support: constraints.Constraint
@@ -1030,11 +1070,11 @@ class RightTruncatedGamma(Distribution):
     ):
         assert isinstance(base_dist, self.supported_types)
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(high))
-        self.base_dist: Gamma = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist: Gamma = base_dist._with_batch_ndims(len(batch_shape))
         (self.high,) = promote_shapes(high, shape=batch_shape)
-        self._support = constraints.interval(0.0, cast(NumLike, high))
+        self._support = constraints.interval(
+            jnp.zeros_like(self.high), cast(NumLike, self.high)
+        )
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -1159,6 +1199,14 @@ class TwoSidedTruncatedGamma(Distribution):
         ``jax_enable_x64`` for such configurations.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0), ("high", 0))
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {
         "low": constraints.dependent(is_discrete=False, event_dim=0),
         "high": constraints.dependent(is_discrete=False, event_dim=0),
@@ -1180,12 +1228,12 @@ class TwoSidedTruncatedGamma(Distribution):
         batch_shape = lax.broadcast_shapes(
             base_dist.batch_shape, jnp.shape(low), jnp.shape(high)
         )
-        self.base_dist: Gamma = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist: Gamma = base_dist._with_batch_ndims(len(batch_shape))
         (self.low,) = promote_shapes(low, shape=batch_shape)
         (self.high,) = promote_shapes(high, shape=batch_shape)
-        self._support = constraints.interval(cast(NumLike, low), cast(NumLike, high))
+        self._support = constraints.interval(
+            cast(NumLike, self.low), cast(NumLike, self.high)
+        )
         super().__init__(batch_shape, validate_args=validate_args)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -1541,6 +1589,9 @@ class DoublyTruncatedPowerLaw(Distribution):
         and ``variance`` are not implemented (use the moment formula above).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("alpha", 0), ("low", 0), ("high", 0))
+
     arg_constraints = {
         "alpha": constraints.real,
         "low": constraints.greater_than_eq(0),
@@ -1559,7 +1610,9 @@ class DoublyTruncatedPowerLaw(Distribution):
         validate_args: Optional[bool] = None,
     ):
         self.alpha, self.low, self.high = promote_shapes(alpha, low, high)
-        self._support = constraints.interval(cast(NumLike, low), cast(NumLike, high))
+        self._support = constraints.interval(
+            cast(NumLike, self.low), cast(NumLike, self.high)
+        )
         batch_shape = lax.broadcast_shapes(
             jnp.shape(alpha), jnp.shape(low), jnp.shape(high)
         )
@@ -2049,6 +2102,9 @@ class LowerTruncatedPowerLaw(Distribution):
         though the moment formula above is available.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("alpha", 0), ("low", 0))
+
     arg_constraints = {
         "alpha": constraints.less_than(-1.0),
         "low": constraints.greater_than(0.0),
@@ -2062,7 +2118,7 @@ class LowerTruncatedPowerLaw(Distribution):
     ):
         self.alpha, self.low = promote_shapes(alpha, low)
         batch_shape = lax.broadcast_shapes(jnp.shape(alpha), jnp.shape(low))
-        self._support = constraints.greater_than(cast(NumLike, low))
+        self._support = constraints.greater_than(cast(NumLike, self.low))
         super(LowerTruncatedPowerLaw, self).__init__(
             batch_shape=batch_shape, validate_args=validate_args
         )

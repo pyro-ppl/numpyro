@@ -127,6 +127,9 @@ class AsymmetricLaplace(Distribution):
     independent :math:`U, V \sim \mathrm{Exponential}(1)`.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0), ("asymmetry", 0))
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
@@ -312,6 +315,9 @@ class Beta(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration1", 0), ("concentration0", 0))
+
     arg_constraints = {
         "concentration1": constraints.positive,
         "concentration0": constraints.positive,
@@ -477,6 +483,9 @@ class Cauchy(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
+
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
     reparametrized_params = ["loc", "scale"]
@@ -622,6 +631,12 @@ class Dirichlet(Distribution):
         ``None``.
     :type validate_args: bool, optional
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("concentration", 1),)
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.concentration)[-1:]
 
     arg_constraints = {
         "concentration": constraints.independent(constraints.positive, 1)
@@ -780,6 +795,17 @@ class EulerMaruyama(Distribution):
     [1] https://en.wikipedia.org/wiki/Euler-Maruyama_method
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("t", 1),)
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.t)[-1:] + self.init_dist.event_shape
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.init_dist.batch_shape
+        )
+
     arg_constraints = {"t": constraints.ordered_vector}
     pytree_data_fields = ("t", "init_dist")
     pytree_aux_fields = ("sde_fn",)
@@ -792,9 +818,7 @@ class EulerMaruyama(Distribution):
         *,
         validate_args: Optional[bool] = None,
     ) -> None:
-        self.t = t
         self.sde_fn = sde_fn
-        self.init_dist = init_dist
 
         if not isinstance(init_dist, Distribution):
             raise TypeError("Init distribution is expected to be Distribution class.")
@@ -802,6 +826,8 @@ class EulerMaruyama(Distribution):
         batch_shape_t = jnp.shape(t)[:-1]
         batch_shape = lax.broadcast_shapes(batch_shape_t, init_dist.batch_shape)
         event_shape = (jnp.shape(t)[-1],) + init_dist.event_shape
+        (self.t,) = promote_shapes(t, shape=batch_shape + jnp.shape(t)[-1:])
+        self.init_dist = init_dist._with_batch_ndims(len(batch_shape))
 
         super(EulerMaruyama, self).__init__(
             batch_shape, event_shape, validate_args=validate_args
@@ -925,6 +951,9 @@ class Exponential(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("rate", 0),)
+
     reparametrized_params = ["rate"]
     arg_constraints = {"rate": constraints.positive}
     support = constraints.positive
@@ -1028,6 +1057,9 @@ class Gamma(Distribution):
     :param ArrayLike concentration: concentration parameter :math:`\alpha` (also known as shape parameter).
     :param ArrayLike rate: rate parameter :math:`\lambda` (inverse scale parameter).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
 
     arg_constraints = {
         "concentration": constraints.positive,
@@ -1168,6 +1200,9 @@ class Chi2(Gamma):
     implementations from :class:`Gamma`.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
+
     arg_constraints = {"df": constraints.positive}
     reparametrized_params = ["df"]
 
@@ -1272,6 +1307,9 @@ class GaussianStateSpace(TransformedDistribution):
         (4, 2)
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("transition_matrix", 2), ("scale_tril", 2))
+
     arg_constraints = {
         "covariance_matrix": constraints.positive_definite,
         "precision_matrix": constraints.positive_definite,
@@ -1301,8 +1339,6 @@ class GaussianStateSpace(TransformedDistribution):
         assert jnp.ndim(transition_matrix) == 2, (
             "`transition_matrix` argument should be a square matrix"
         )
-        self.transition_matrix = transition_matrix
-        self._initial_value = initial_value
 
         # Expand the covariance/precision/scale matrices to the right number of steps.
         def expand_to_steps(matrix: Optional[Array]) -> Optional[Array]:
@@ -1321,12 +1357,31 @@ class GaussianStateSpace(TransformedDistribution):
         # The base distribution must have at least the same batch shape as the initial
         # value.
         if initial_value is not None:
-            batch_shape = jnp.shape(initial_value)[:-1]
+            batch_shape = lax.broadcast_shapes(
+                base_distribution.batch_shape, jnp.shape(initial_value)[:-1]
+            )
             base_distribution = base_distribution.expand(batch_shape)
 
+        # Retain the same batch-axis placement in the public parameters and in
+        # the transform, including when JAX later prepends mapped axes.
+        batch_shape = base_distribution.batch_shape
+        self.transition_matrix = promote_shapes(
+            transition_matrix, shape=batch_shape + jnp.shape(transition_matrix)[-2:]
+        )[0]
+        self.scale_tril = promote_shapes(
+            self.scale_tril, shape=batch_shape + jnp.shape(self.scale_tril)[-2:]
+        )[0]
+        self._initial_value = (
+            None
+            if initial_value is None
+            else promote_shapes(
+                initial_value, shape=batch_shape + jnp.shape(initial_value)[-1:]
+            )[0]
+        )
+
         transform = RecursiveLinearTransform(
-            transition_matrix,
-            initial_value=initial_value,
+            self.transition_matrix,
+            initial_value=self._initial_value,
         )
         super().__init__(base_distribution, transform, validate_args=validate_args)
 
@@ -1348,7 +1403,10 @@ class GaussianStateSpace(TransformedDistribution):
             z_next = jnp.einsum("...ij,...j->...i", self.transition_matrix, z)
             return z_next, z_next
 
-        _, means = scan(propagate, self.initial_value, jnp.arange(self.num_steps))
+        initial_value = jnp.broadcast_to(
+            self.initial_value, self.batch_shape + self.event_shape[-1:]
+        )
+        _, means = scan(propagate, initial_value, jnp.arange(self.num_steps))
         # means has shape (num_steps, ..., state_dim)
         # We need to move num_steps to axis -2 to match base_dist.mean shape
         return jnp.moveaxis(means, 0, -2)
@@ -1365,7 +1423,10 @@ class GaussianStateSpace(TransformedDistribution):
         # this expression.
         _, scale_tril = scan(
             lambda carry, _: (self.transition_matrix @ carry, carry),
-            self.scale_tril,
+            jnp.broadcast_to(
+                self.scale_tril,
+                self.batch_shape + jnp.shape(self.scale_tril)[-2:],
+            ),
             jnp.arange(self.num_steps),
         )
         variance = jnp.diagonal(scale_tril @ scale_tril.mT, axis1=-1, axis2=-2)
@@ -1422,6 +1483,9 @@ class GaussianRandomWalk(Distribution):
         ``None``.
     :type validate_args: bool, optional
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("scale", 0),)
 
     arg_constraints = {"scale": constraints.positive}
     support = constraints.real_vector
@@ -1545,6 +1609,9 @@ class HalfCauchy(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("scale", 0),)
+
     reparametrized_params = ["scale"]
     support = constraints.positive
     arg_constraints = {"scale": constraints.positive}
@@ -1654,6 +1721,9 @@ class HalfNormal(Distribution):
     :param validate_args: Whether to validate input constraints, defaults to None.
     :type validate_args: bool, optional
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("scale", 0),)
 
     reparametrized_params = ["scale"]
     support = constraints.positive
@@ -1776,6 +1846,9 @@ class InverseGamma(TransformedDistribution):
     which corresponds to Wikipedia's scale.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
+
     arg_constraints = {
         "concentration": constraints.positive,
         "rate": constraints.positive,
@@ -1876,6 +1949,9 @@ class Gompertz(Distribution):
     where :math:`\eta > 0` is the concentration (:attr:`concentration`) and
     :math:`b > 0` is the rate (:attr:`rate`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
 
     arg_constraints = {
         "concentration": constraints.positive,
@@ -1993,6 +2069,9 @@ class Gumbel(Distribution):
     where :math:`\mu \in \mathbb{R}` is the location (:attr:`loc`) and
     :math:`\beta > 0` is the scale (:attr:`scale`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
 
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
@@ -2121,6 +2200,9 @@ class Kumaraswamy(Distribution):
     and :math:`b > 0` is the second shape parameter (:attr:`concentration0`).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration1", 0), ("concentration0", 0))
+
     arg_constraints = {
         "concentration1": constraints.positive,
         "concentration0": constraints.positive,
@@ -2245,6 +2327,9 @@ class Laplace(Distribution):
     where :math:`\mu \in \mathbb{R}` is the location (:attr:`loc`) and
     :math:`b > 0` is the scale (:attr:`scale`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
 
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
@@ -2426,6 +2511,9 @@ class LKJ(TransformedDistribution):
     https://doi.org/10.1016/j.jmva.2009.04.008
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
+
     arg_constraints = {"concentration": constraints.positive}
     reparametrized_params = ["concentration"]
     support = constraints.corr_matrix
@@ -2534,6 +2622,9 @@ class LKJCholesky(Distribution):
     Daniel Lewandowski, Dorota Kurowicka, Harry Joe
     https://doi.org/10.1016/j.jmva.2009.04.008
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0),)
 
     arg_constraints = {"concentration": constraints.positive}
     reparametrized_params = ["concentration"]
@@ -2714,6 +2805,9 @@ class LogNormal(TransformedDistribution):
     (:attr:`scale`).
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 0), ("scale", 0))
+
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.positive
     reparametrized_params = ["loc", "scale"]
@@ -2782,6 +2876,9 @@ class Logistic(Distribution):
     where :math:`\mu \in \mathbb{R}` is the location (:attr:`loc`) and
     :math:`s > 0` is the scale (:attr:`scale`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
 
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
@@ -2915,6 +3012,9 @@ class LogUniform(TransformedDistribution):
     where :math:`a > 0` is the lower bound (:attr:`low`) and :math:`b > a` is
     the upper bound (:attr:`high`).
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("low", 0), ("high", 0))
 
     arg_constraints = {"low": constraints.positive, "high": constraints.positive}
     reparametrized_params = ["low", "high"]
@@ -3095,8 +3195,14 @@ class MatrixNormal(Distribution):
     [1] https://en.wikipedia.org/wiki/Matrix_normal_distribution
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 2), ("scale_tril_row", 2), ("scale_tril_column", 2))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.loc)[-2:]
+
     arg_constraints = {
-        "loc": constraints.real_vector,
+        "loc": constraints.real_matrix,
         "scale_tril_row": constraints.lower_cholesky,
         "scale_tril_column": constraints.lower_cholesky,
     }
@@ -3241,6 +3347,12 @@ class MultivariateNormal(Distribution):
     quadratic form and log determinant are evaluated from :math:`L` via
     triangular solves.
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 1), ("scale_tril", 2))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.scale_tril)[-1:]
 
     arg_constraints = {
         "loc": constraints.real_vector,
@@ -3556,6 +3668,17 @@ class CAR(Distribution):
     950--961. https://doi.org/10.1111/j.1541-0420.2005.00359.x
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 1), ("correlation", 0), ("conditional_precision", 0))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return self.adj_matrix.shape[-1:]
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.adj_matrix.shape[:-2]
+        )
+
     arg_constraints = {
         "loc": constraints.real_vector,
         "correlation": constraints.open_interval(-1, 1),
@@ -3773,6 +3896,12 @@ class MultivariateStudentT(Distribution):
     :math:`\frac{\nu}{\nu - 2} \Sigma` for :math:`\nu > 2`, and the mean
     equals :math:`\mu` only for :math:`\nu > 1`.
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("df", 0), ("loc", 1), ("scale_tril", 2))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.scale_tril)[-1:]
 
     arg_constraints = {
         "df": constraints.positive,
@@ -4031,6 +4160,12 @@ class LowRankMultivariateNormal(Distribution):
         ``(..., d)``.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 1), ("cov_factor", 2), ("cov_diag", 1))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.loc)[-1:]
+
     arg_constraints = {
         "loc": constraints.real_vector,
         "cov_factor": constraints.independent(constraints.real, 2),
@@ -4192,6 +4327,9 @@ class Normal(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
+
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
     reparametrized_params = ["loc", "scale"]
@@ -4345,6 +4483,9 @@ class Pareto(TransformedDistribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("scale", 0), ("alpha", 0))
+
     arg_constraints = {"scale": constraints.positive, "alpha": constraints.positive}
     reparametrized_params = ["scale", "alpha"]
 
@@ -4422,6 +4563,9 @@ class RelaxedBernoulliLogits(TransformedDistribution):
         Bernoulli distribution.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
+
     arg_constraints = {"temperature": constraints.positive, "logits": constraints.real}
     support = constraints.unit_interval
 
@@ -4490,6 +4634,9 @@ class SoftLaplace(Distribution):
     :param loc: Location parameter :math:`\mu \in \mathbb{R}`.
     :param scale: Scale parameter :math:`\sigma > 0`.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
 
     arg_constraints = {"loc": constraints.real, "scale": constraints.positive}
     support = constraints.real
@@ -4617,6 +4764,9 @@ class StudentT(Distribution):
     :math:`\mu \in \mathbb{R}` is the location (:attr:`loc`) and
     :math:`\sigma > 0` is the scale (:attr:`scale`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("df", 0), ("loc", 0), ("scale", 0))
 
     arg_constraints = {
         "df": constraints.positive,
@@ -4840,6 +4990,9 @@ class Uniform(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0), ("high", 0))
+
     arg_constraints = {
         "low": constraints.dependent(is_discrete=False, event_dim=0),
         "high": constraints.dependent(is_discrete=False, event_dim=0),
@@ -4982,6 +5135,9 @@ class Weibull(Distribution):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("scale", 0), ("concentration", 0))
+
     arg_constraints = {
         "scale": constraints.positive,
         "concentration": constraints.positive,
@@ -5078,6 +5234,9 @@ class BetaProportion(Beta):
     :type validate_args: bool, optional
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration1", 0), ("concentration0", 0), ("concentration", 0))
+
     arg_constraints = {
         "mean": constraints.open_interval(0.0, 1.0),
         "concentration": constraints.positive,
@@ -5140,6 +5299,9 @@ class AsymmetricLaplaceQuantile(Distribution):
     1. Yu, K. and Moyeed, R. A. (2001). Bayesian quantile regression.
        *Statistics & Probability Letters*, 54(4), 437-447.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0), ("quantile", 0))
 
     arg_constraints = {
         "loc": constraints.real,
@@ -5356,6 +5518,9 @@ class ZeroSumNormal(TransformedDistribution):
     [3] https://learnbayesstats.com/episode/74-optimizing-nuts-developing-zerosumnormal-distribution-adrian-seyboldt/
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
+
     arg_constraints = {"scale": constraints.positive}
     reparametrized_params = ["scale"]
 
@@ -5385,13 +5550,19 @@ class ZeroSumNormal(TransformedDistribution):
 
     @property
     def variance(self) -> Array:
-        event_ndim = len(self.event_shape)
-        zero_sum_axes = tuple(range(-event_ndim, 0))
-        theoretical_var = jnp.square(self.scale)
-        for axis in zero_sum_axes:
-            theoretical_var *= 1 - 1 / self.event_shape[axis]
-
-        return jnp.broadcast_to(theoretical_var, self.batch_shape + self.event_shape)
+        variance = self.base_dist.variance
+        for axis in range(-self.event_dim, 0):
+            n = self.event_shape[axis]
+            # extend_axis maps x_i to x_i - c * sum(x), and appends
+            # -sum(x) / sqrt(n), where c = 1 / (sqrt(n) + n).
+            # Squared coefficients propagate independent input variances.
+            total = jnp.sum(variance, axis=axis, keepdims=True)
+            coefficient = 1 / (jnp.sqrt(n) + n)
+            variance = jnp.concatenate(
+                [(1 - 2 * coefficient) * variance + coefficient**2 * total, total / n],
+                axis=axis,
+            )
+        return variance
 
 
 class Wishart(TransformedDistribution):
@@ -5431,6 +5602,9 @@ class Wishart(TransformedDistribution):
         distribution.
     :param scale_tril: Cholesky decomposition of the :code:`scale_matrix`.
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
 
     arg_constraints = {
         "concentration": constraints.dependent(is_discrete=False, event_dim=0),
@@ -5550,6 +5724,12 @@ class WishartCholesky(Distribution):
         distribution.
     :param scale_tril: Cholesky decomposition of the :code:`scale_matrix`.
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("concentration", 0), ("scale_tril", 2))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.scale_tril)[-2:]
 
     arg_constraints = {
         "concentration": constraints.dependent(is_discrete=False, event_dim=0),
@@ -5786,6 +5966,9 @@ class InverseWishart(TransformedDistribution):
     [1] https://en.wikipedia.org/wiki/Inverse-Wishart_distribution
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = ()
+
     arg_constraints = {
         "concentration": constraints.dependent(is_discrete=False, event_dim=0),
         "scale_matrix": constraints.positive_definite,
@@ -5924,6 +6107,12 @@ class InverseWishartCholesky(Distribution):
     [1] https://en.wikipedia.org/wiki/Inverse-Wishart_distribution
     [2] https://en.wikipedia.org/wiki/Wishart_distribution#Bartlett_decomposition
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("concentration", 0), ("scale_tril", 2))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.scale_tril)[-2:]
 
     arg_constraints = {
         "concentration": constraints.dependent(is_discrete=False, event_dim=0),
@@ -6126,6 +6315,9 @@ class Levy(Distribution):
     [1] https://en.wikipedia.org/wiki/L%C3%A9vy_distribution
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("scale", 0))
+
     arg_constraints = {
         "loc": constraints.real,
         "scale": constraints.positive,
@@ -6303,6 +6495,9 @@ class CirculantNormal(TransformedDistribution):
        3(4), 409--432. https://doi.org/10.1080/10618600.1994.10474655
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("loc", 1), ("covariance_rfft", 1))
+
     arg_constraints = {
         "loc": constraints.real_vector,
         "covariance_row": constraints.positive_definite_circulant_vector,
@@ -6448,6 +6643,9 @@ class Dagum(Distribution):
     1. Wikipedia. (n.d.). Dagum distribution. Retrieved March 31, 2025, from
        https://en.wikipedia.org/wiki/Dagum_distribution
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("sharpness", 0), ("scale", 0))
 
     arg_constraints = {
         "concentration": constraints.positive,
@@ -6620,6 +6818,9 @@ class HurdleGamma(HurdleProbs):
        data models. *Journal of Econometrics*, 33(3), 341-365.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
+
     arg_constraints = {
         "gate": constraints.unit_interval,
         "concentration": constraints.positive,
@@ -6672,6 +6873,9 @@ class HurdleLogNormal(HurdleProbs):
     2. Mullahy, J. (1986). Specification and testing of some modified count
        data models. *Journal of Econometrics*, 33(3), 341-365.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
 
     arg_constraints = {
         "gate": constraints.unit_interval,
