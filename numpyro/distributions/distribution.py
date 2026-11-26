@@ -58,6 +58,7 @@ from jax.typing import ArrayLike
 
 from numpyro.distributions.transforms import AbsTransform, ComposeTransform, Transform
 from numpyro.distributions.util import (
+    _reshape,
     _shape,
     lazy_property,
     promote_shapes,
@@ -324,7 +325,7 @@ class Distribution(metaclass=DistributionMeta):
                     shape = _shape(value)
                     padding = len(batch_shape) + event_ndims - len(shape)
                     if padding > 0:
-                        setattr(self, name, jnp.reshape(value, (1,) * padding + shape))
+                        setattr(self, name, _reshape(value, (1,) * padding + shape))
         if validate_args is not None:
             self._validate_args = validate_args
         if self._validate_args:
@@ -438,7 +439,9 @@ class Distribution(metaclass=DistributionMeta):
                     complex,
                 ),
             ):
-                return jnp.reshape(value, (1,) * padding + jnp.shape(value))
+                # Keep concrete host parameters concrete under jit, since
+                # enumeration can need their values to size the support.
+                return _reshape(value, (1,) * padding + _shape(value))
             return value
 
         data, aux = self.tree_flatten()

@@ -57,6 +57,23 @@ def test_dirichlet_multinomial_custom_count_axes():
 
 
 @pytest.mark.parametrize(
+    "make",
+    [
+        lambda: dist.DiscreteUniform(np.int32(0), 3),
+        lambda: dist.Binomial(total_count=3, probs=0.2),
+        lambda: dist.Binomial(total_count=np.int32(3), logits=-1.4),
+    ],
+)
+def test_expansion_preserves_concrete_enumeration_bounds_under_jit(make):
+    @jax.jit
+    def enumerate_expanded():
+        return make().expand((3, 2)).enumerate_support()
+
+    expected = jnp.broadcast_to(jnp.arange(4)[:, None, None], (4, 3, 2))
+    assert_array_equal(enumerate_expanded(), expected)
+
+
+@pytest.mark.parametrize(
     "family", ["MultinomialProbs", "MultinomialLogits", "DirichletMultinomial"]
 )
 @pytest.mark.parametrize("counts", [3, np.array([2, 3])])
