@@ -15,7 +15,11 @@ import jax.numpy as jnp
 
 from benchmarks.harness import benchmark
 import numpyro.distributions as dist
-from numpyro.distributions.transforms import StickBreakingTransform, biject_to
+from numpyro.distributions.transforms import (
+    AffineTransform,
+    StickBreakingTransform,
+    biject_to,
+)
 
 # Elementwise kernels need a big batch to rise above the sub-millisecond noise
 # floor of a shared CI runner; quadratic ones (Cholesky, rejection sampling)
@@ -29,6 +33,8 @@ TRANSFORM_BATCH = 16384
 # Drawing the Dirichlet test data is itself expensive, so it gets a smaller
 # batch than the other elementwise log_prob benchmarks.
 DIRICHLET_BATCH = 16384
+PYTHON_REPEATS = 10000
+CONSTRUCTION_REPEATS = 1000
 
 
 def _jit_call(fn, *args):
@@ -37,6 +43,101 @@ def _jit_call(fn, *args):
 
     def run():
         return compiled(*args)
+
+    return run
+
+
+# Python work is intentionally measured without jit here: shapes are read by
+# eager callers and while tracing. All cases are valid on the merge base, so
+# baseline comparisons measure the cost of the implementation change itself.
+@benchmark(suite="distributions", warm_repeats=20)
+def normal_shape_properties():
+    """Read Normal batch/event shapes 10000 times without device work."""
+    d = dist.Normal(jnp.zeros((8, 4)), jnp.ones((1, 4)))
+
+    def run():
+        total = 0
+        for _ in range(PYTHON_REPEATS):
+            total += len(d.batch_shape) + len(d.event_shape)
+        return total
+
+    return run
+
+
+@benchmark(suite="distributions", warm_repeats=20)
+def wrapped_shape_properties():
+    """Read expanded independent Normal shapes 10000 times."""
+    d = dist.Normal(jnp.zeros((1, 4)), jnp.ones((1, 4))).expand((8, 4)).to_event(1)
+
+    def run():
+        total = 0
+        for _ in range(PYTHON_REPEATS):
+            total += len(d.batch_shape) + len(d.event_shape)
+        return total
+
+    return run
+
+
+@benchmark(suite="distributions", warm_repeats=20)
+def normal_eager_construction():
+    """Construct Normal and read its shapes 1000 times with existing arrays."""
+    loc, scale = jnp.zeros((8, 4)), jnp.ones((1, 4))
+
+    def run():
+        total = 0
+        for _ in range(CONSTRUCTION_REPEATS):
+            d = dist.Normal(loc, scale)
+            total += len(d.batch_shape) + len(d.event_shape)
+        return total
+
+    return run
+
+
+@benchmark(suite="distributions", warm_repeats=20)
+def distribution_shape_tracing():
+    """Trace 100 Normal density terms with broadcast parameters."""
+    loc = jnp.arange(8.0).reshape(2, 4)
+    scale = jnp.ones((1, 4))
+
+    def fn(loc, scale):
+        total = 0.0
+        for i in range(100):
+            d = dist.Normal(loc + i / 100, scale)
+            total = total + d.log_prob(loc).sum()
+        return total
+
+    return _jit_call(fn, loc, scale)
+
+
+@benchmark(suite="distributions", warm_repeats=20)
+def distribution_shape_trace_only():
+    """Trace 20 Normal/MVN/transformed groups without lowering or compiling."""
+    loc = jnp.arange(8.0).reshape(2, 4)
+    scale = jnp.ones((1, 4))
+
+    def run():
+        # A fresh callable bypasses make_jaxpr's function cache on every timed
+        # run. Each recorded duration covers 20 groups (60 distributions);
+        # divide seconds by 20 for seconds per group. No XLA compilation or
+        # asynchronous device execution is included in this measurement.
+        # Compare warm_median_s; the harness's cold-minus-warm compile_s field
+        # represents Python/JAX initialization effects for this trace-only case.
+        def fn(loc, scale):
+            total = 0.0
+            for i in range(20):
+                normal = dist.Normal(loc + i / 100, scale)
+                multivariate = dist.MultivariateNormal(
+                    loc, scale_tril=jnp.diag(scale[0])
+                )
+                transformed = dist.TransformedDistribution(
+                    normal, AffineTransform(0.2, 1.1)
+                )
+                total += normal.log_prob(loc).sum()
+                total += multivariate.log_prob(loc).sum()
+                total += transformed.log_prob(loc).sum()
+            return total
+
+        return len(jax.make_jaxpr(fn)(loc, scale).jaxpr.eqns)
 
     return run
 
