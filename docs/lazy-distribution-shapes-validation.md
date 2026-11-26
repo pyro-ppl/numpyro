@@ -23,10 +23,9 @@ The first set of parallel CI shards was interrupted after it put pressure on
 system memory. Subsequent runs used one pytest process at a time. The partial
 JUnit results are retained as interrupted attempts.
 
-The full acceptance matrix is in progress. The broad modeling, contrib,
-inference, and standard and typed-key MCMC jobs still require complete
-baseline and implementation results. The sections below identify the
-revision for each completed comparison.
+The full acceptance matrix is in progress. The broad modeling and inference
+jobs still require complete baseline and implementation results. The
+sections below identify the revision for each completed comparison.
 
 Lint, formatting, header, and type checks passed on both Python versions.
 The extension example and README doctests passed on `0f261fd5` before the
@@ -34,15 +33,13 @@ minimum-JAX compatibility and selective copula axis fixes.
 
 ## Focused results
 
-The table records the six frozen runs on `856bf59c`. The subsequent
-enumeration fix adds three cases to the suite. On `3e10dbcb`, Python 3.11 with
-JAX 0.10.2 passed all 192 cases both with and without tracer-leak checking.
+The table records the six frozen runs on `3e10dbcb`.
 
 | Python | JAX | Standard | Tracer-leak checking |
 | --- | --- | ---: | ---: |
-| 3.11.12 | 0.7.0 | 189 passed | 189 passed |
-| 3.14.2 | 0.10.2 | 189 passed | 189 passed |
-| 3.11.12 | 0.10.2 | 189 passed | 189 passed |
+| 3.11.12 | 0.7.0 | 192 passed | 192 passed |
+| 3.14.2 | 0.10.2 | 192 passed | 192 passed |
+| 3.11.12 | 0.10.2 | 192 passed | 192 passed |
 
 These tests exercise leading-axis factories and compatible object slicing,
 scan outputs and carries, KL values and gradients, seeded expansion sampling,
@@ -79,8 +76,8 @@ regressions passed with the fix.
 ## Matched CI variants
 
 The 18 paired x64, two-device, and tracer-leak jobs completed on upstream
-and `856bf59c`. They produced 838 passes and 454 skips upstream, and 844 passes
-and 454 skips on that patch revision. The six additional passes
+and `3e10dbcb`. They produced 838 passes and 454 skips upstream, and 844 passes
+and 454 skips on the implementation revision. The six additional passes
 are catalog cases included by the x64 selector on the patch. Comparing test
 identities found no new failures, skips, or changed skip reasons in these jobs.
 
@@ -98,19 +95,27 @@ noninteractive Matplotlib backend because the toy mixture example opens a
 plot window with the macOS default backend. An earlier attempt blocked on
 that window before the headless rerun.
 
+The full MCMC shard passed with ordinary and typed keys on both Python
+versions and both revisions. Each of the eight jobs reported 145 passes
+and 37 skips. The test identities and skip reasons matched.
+
+The contrib shard reported 563 passes, 66 skips, and four expected
+failures on each revision and both Python versions. Test identities,
+skip reasons, and expected-failure reasons matched.
+
 ## Performance
 
-The comparison below uses `856bf59c`. The shape probe measured process CPU
+The comparison below uses `3e10dbcb`. The shape probe measured process CPU
 time per pair of reads of `batch_shape` and `event_shape`. The numbers are the
 best of seven runs of 5,000 pairs after warm-up.
 
 | Distribution | Upstream (µs) | Implementation (µs) |
 | --- | ---: | ---: |
-| Scalar Normal | 0.071 | 0.556 |
-| Broadcast Normal | 0.071 | 1.081 |
-| MultivariateNormal | 0.074 | 1.296 |
-| Expanded Independent | 0.083 | 2.897 |
-| Nested transformed and masked distribution | 0.078 | 16.857 |
+| Scalar Normal | 0.073 | 0.639 |
+| Broadcast Normal | 0.075 | 1.372 |
+| MultivariateNormal | 0.077 | 1.596 |
+| Expanded Independent | 0.076 | 3.308 |
+| Nested transformed and masked distribution | 0.109 | 18.193 |
 
 The overhead comes from reading parameter metadata, checking broadcast
 compatibility, and traversing wrappers. Each probe compared the distribution's
@@ -126,18 +131,21 @@ case uses a fresh function on each call and includes no lowering or compilation.
 
 | Measurement | Upstream | Implementation |
 | --- | ---: | ---: |
-| Eager Normal construction and shape reads, 1,000 iterations | 47.2 ms | 48.6 ms |
-| Eager transformed density, 100 calls | 15.5 ms | 17.2 ms |
-| Trace 20 Normal/MVN/transformed groups | 38.2 ms | 40.1 ms |
-| Compiled Normal density | 522 µs | 531 µs |
-| Compiled Gamma density | 1.5 ms | 1.6 ms |
+| Eager Normal construction and shape reads, 1,000 iterations | 49.7 ms | 54.7 ms |
+| Eager transformed density, 100 calls | 15.7 ms | 19.2 ms |
+| Trace 20 Normal/MVN/transformed groups | 39.8 ms | 42.0 ms |
+| Compiled Normal density | 509 µs | 486 µs |
+| Compiled Gamma density | 1.1 ms | 1.6 ms |
 
-The harness flagged no compile-time change above its threshold. The largest
-repeatable changes in the initial comparison were the shape access loops and
-the eager transformed density. The compiled Gamma density produced identical
-StableHLO on both revisions. A separate interleaved rerun measured warm times
-between 1.0 and 1.2 ms on both sides, so the initial Gamma difference did not
-reproduce.
+The harness flagged no compile-time change above its threshold. The shape
+read loops and the eager transformed density were slower in both comparisons.
+Several compiled measurements were noisy across rounds. The five flagged
+compiled operations produced identical location-free StableHLO on both
+revisions: Gamma density and sampling, LKJCholesky sampling, the
+stick-breaking transform, and StudentT density. An isolated Gamma density
+rerun on the previous patch revision measured warm times between 1.0 and
+1.2 ms on both sides. The raw comparison for `3e10dbcb` remains available
+with the other artifacts.
 
 ## Acceptance artifacts
 
