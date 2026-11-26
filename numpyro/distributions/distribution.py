@@ -58,6 +58,7 @@ from jax.typing import ArrayLike
 
 from numpyro.distributions.transforms import AbsTransform, ComposeTransform, Transform
 from numpyro.distributions.util import (
+    _shape,
     lazy_property,
     promote_shapes,
     sum_rightmost,
@@ -320,7 +321,7 @@ class Distribution(metaclass=DistributionMeta):
             for name, event_ndims in self._shape_params:
                 value = self.__dict__.get(name)
                 if value is not None:
-                    shape = jnp.shape(value)
+                    shape = _shape(value)
                     padding = len(batch_shape) + event_ndims - len(shape)
                     if padding > 0:
                         setattr(self, name, jnp.reshape(value, (1,) * padding + shape))
@@ -395,7 +396,7 @@ class Distribution(metaclass=DistributionMeta):
         for name, event_ndims in self._shape_params:
             value = self.__dict__.get(name)
             if value is not None:
-                shape = jnp.shape(value)
+                shape = _shape(value)
                 shapes.append(shape[: len(shape) - event_ndims])
         if not shapes:
             return ()
@@ -1328,7 +1329,12 @@ class MaskedDistribution(Distribution):
         super().__init__(base_dist.batch_shape, base_dist.event_shape)
 
     def _infer_batch_shape(self) -> tuple[int, ...]:
-        return lax.broadcast_shapes(self.base_dist.batch_shape, jnp.shape(self._mask))
+        shape = self.base_dist.batch_shape
+        return (
+            shape
+            if isinstance(self._mask, bool)
+            else lax.broadcast_shapes(shape, self._mask.shape)
+        )
 
     def _infer_event_shape(self) -> tuple[int, ...]:
         return self.base_dist.event_shape
@@ -1526,13 +1532,14 @@ class TransformedDistribution(Distribution):
         if reinterpreted_batch_ndims > 0:
             base_dist = base_dist.to_event(reinterpreted_batch_ndims)
         self.base_dist = base_dist
-        current_shape = base_dist.shape()
-        aligned_transforms = []
-        for part in self.transforms:
-            part = part._with_shape(current_shape)
-            aligned_transforms.append(part)
-            current_shape = part.forward_shape(current_shape)
-        self.transforms = aligned_transforms
+        if base_shape != expanded_base_shape:
+            current_shape = base_dist.shape()
+            aligned_transforms = []
+            for part in self.transforms:
+                part = part._with_shape(current_shape)
+                aligned_transforms.append(part)
+                current_shape = part.forward_shape(current_shape)
+            self.transforms = aligned_transforms
         self._transform_event_ndims = (domain_event_dim, transform.codomain.event_dim)
 
         # Compute shapes.
@@ -1561,6 +1568,9 @@ class TransformedDistribution(Distribution):
         return self._infer_shapes()[0]
 
     def _infer_event_shape(self) -> tuple[int, ...]:
+        domain_ndims, codomain_ndims = self._transform_event_ndims
+        if codomain_ndims == 0 and self.base_dist.event_dim == domain_ndims:
+            return ()
         return self._infer_shapes()[1]
 
     def validate_args(self, strict: bool = True) -> None:
@@ -1773,13 +1783,13 @@ class Delta(Distribution):
         )
 
     def _infer_batch_shape(self) -> tuple[int, ...]:
-        shape = jnp.shape(self.v)
+        shape = _shape(self.v)
         return lax.broadcast_shapes(
-            shape[: len(shape) - self._event_ndims], jnp.shape(self.log_density)
+            shape[: len(shape) - self._event_ndims], _shape(self.log_density)
         )
 
     def _infer_event_shape(self) -> tuple[int, ...]:
-        shape = jnp.shape(self.v)
+        shape = _shape(self.v)
         return shape[len(shape) - self._event_ndims :]
 
     @constraints.dependent_property

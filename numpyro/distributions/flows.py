@@ -12,7 +12,7 @@ from jax.typing import ArrayLike
 from numpyro._typing import NumLike, PyTree
 from numpyro.distributions.constraints import real_vector
 from numpyro.distributions.transforms import Transform
-from numpyro.distributions.util import array_equiv, promote_shapes
+from numpyro.distributions.util import _shape, array_equiv, promote_shapes
 from numpyro.util import fori_loop
 
 
@@ -65,8 +65,8 @@ class InverseAutoregressiveTransform(Transform[NumLike]):
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
         return lax.broadcast_shapes(
             shape,
-            jnp.shape(self.log_scale_min_clip),
-            jnp.shape(self.log_scale_max_clip),
+            _shape(self.log_scale_min_clip),
+            _shape(self.log_scale_max_clip),
         )
 
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:

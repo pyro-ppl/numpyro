@@ -29,6 +29,7 @@ from numpyro._typing import (
 from numpyro.distributions import constraints
 from numpyro.distributions.constraints import Constraint
 from numpyro.distributions.util import (
+    _shape,
     add_diag,
     array_equiv,
     matrix_to_tril_vec,
@@ -1285,7 +1286,7 @@ class PermuteTransform(Transform[NonScalarArray]):
         return result
 
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
-        permutation_shape = jnp.shape(self.permutation)
+        permutation_shape = _shape(self.permutation)
         if not shape or not permutation_shape:
             raise ValueError("A permutation and its input must have at least one axis.")
         if shape[-1] != permutation_shape[-1]:
@@ -1453,11 +1454,11 @@ class SimplexToOrderedTransform(Transform[NonScalarArray]):
         return array_equiv(self.anchor_point, other.anchor_point, static=static)
 
     def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
-        batch_shape = lax.broadcast_shapes(shape[:-1], jnp.shape(self.anchor_point))
+        batch_shape = lax.broadcast_shapes(shape[:-1], _shape(self.anchor_point))
         return batch_shape + (shape[-1] - 1,)
 
     def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
-        batch_shape = lax.broadcast_shapes(shape[:-1], jnp.shape(self.anchor_point))
+        batch_shape = lax.broadcast_shapes(shape[:-1], _shape(self.anchor_point))
         return batch_shape + (shape[-1] + 1,)
 
 
