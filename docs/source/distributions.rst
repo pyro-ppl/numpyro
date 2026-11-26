@@ -33,7 +33,9 @@ produces batch shape ``(3, 4, 2)``.
 have the same size; ordinary distribution broadcasting does not broadcast
 those dimensions for ``vmap``. Use
 ``numpyro.distributions.batch_util.vmap_over`` to specify which parameters
-are mapped when other parameters are shared. A custom ``out_axes`` can also
+are mapped when other parameters are shared. Its generic implementation
+selects stored PyTree fields. Registered adapters can also specify how a
+constructor argument maps to multiple fields. A custom ``out_axes`` can also
 produce a useful parameter container whose leaves are not broadcastable as a
 distribution until the matching ``in_axes`` removes that axis. Operational
 shape inference supports leading batch axes; inserting mapped axes into event
@@ -52,6 +54,8 @@ static. Numerical count parameters are distinct from these choices: a mapped
 static bound required by its sampler when counts are traced.
 Concrete Python or NumPy counts provide this bound at construction time;
 densities and moments do not require a sampling bound.
+Callables in static metadata, such as an SDE function, are shared across
+mapped slices. Captured arrays in a callable are not PyTree leaves.
 
 Custom distribution subclasses preserve the historical explicit
 ``batch_shape`` and ``event_shape`` supplied to ``Distribution.__init__``.
@@ -80,8 +84,9 @@ For example, a subclass retaining Normal's parameter layout can opt in explicitl
 
    Parameter-free distributions with explicit shape arguments, such as
    ``ImproperUniform`` and ``TruncatedPolyaGamma``, retain static shape metadata.
-   They have no numerical parameter carrying a mapped batch axis. Mapping an
-   unused input does not implicitly change their explicit shapes.
+   These declarations can exist independently of any numerical leaf that
+   carries a mapped axis. Mapping an unused input does not change their
+   explicit shapes.
    Please review/double-check this decision and whether a future zero-size
    shape-tracking leaf is warranted for these distributions.
 
