@@ -322,6 +322,9 @@ class Distribution(metaclass=DistributionMeta):
             for name, event_ndims in self._shape_params:
                 value = self.__dict__.get(name)
                 if value is not None:
+                    if isinstance(value, (list, tuple)):
+                        value = np.asarray(value)
+                        setattr(self, name, value)
                     shape = _shape(value)
                     padding = len(batch_shape) + event_ndims - len(shape)
                     if padding > 0:
@@ -1766,6 +1769,10 @@ class Delta(Distribution):
         *,
         validate_args: Optional[bool] = None,
     ):
+        if isinstance(v, (list, tuple)):
+            v = np.asarray(v)
+        if isinstance(log_density, (list, tuple)):
+            log_density = np.asarray(log_density)
         if event_dim > jnp.ndim(v):
             raise ValueError(
                 "Expected event_dim <= v.dim(), actual {} vs {}".format(
@@ -1820,6 +1827,8 @@ class Delta(Distribution):
         :rtype: ArrayLike
         """
         shape = sample_shape + self.batch_shape + self.event_shape
+        if not sample_shape and _shape(self.v) == shape:
+            return self.v
         return jnp.broadcast_to(self.v, shape)
 
     @validate_sample

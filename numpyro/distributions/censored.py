@@ -145,10 +145,8 @@ class LeftCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
-        return jnp.asarray(
-            self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
-        )
+    ) -> ArrayLike:
+        return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> Constraint:
@@ -297,10 +295,8 @@ class RightCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
-        return jnp.asarray(
-            self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
-        )
+    ) -> ArrayLike:
+        return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> Constraint:
@@ -469,10 +465,8 @@ class IntervalCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
-        return jnp.asarray(
-            self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
-        )
+    ) -> ArrayLike:
+        return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=1)
     def support(self) -> Constraint:

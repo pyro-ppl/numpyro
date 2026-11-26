@@ -372,7 +372,7 @@ def promote_to_inexact(value: ArrayLike) -> ArrayLike:
 
 def _shape(value):
     """Read canonical parameter metadata without converting Python scalars."""
-    if isinstance(value, (bool, int, float, complex)):
+    if isinstance(value, (bool, int, float, complex, str, bytes)):
         return ()
     return value.shape
 

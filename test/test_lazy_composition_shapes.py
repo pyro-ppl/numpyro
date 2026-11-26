@@ -119,6 +119,14 @@ def test_mapped_delta_log_density_expands_point(event_dim):
     assert_array_equal(mapped.variance, np.zeros(mapped.shape()))
 
 
+def test_delta_sequence_point_has_leading_batch_axes_after_vmap():
+    means = jnp.arange(6.0).reshape(3, 2)
+    delta = jax.vmap(lambda mean: dist.Delta([1.0, 2.0], mean))(means)
+    assert delta.batch_shape == (3, 2)
+    assert_array_equal(delta.sample(None), np.broadcast_to([1.0, 2.0], (3, 2)))
+    assert_array_equal(delta.log_prob(delta.sample(None)), means)
+
+
 def test_mixture_alignment_preserves_inputs_and_validation():
     mixing = dist.Categorical(probs=jnp.array([0.3, 0.7]))
     shared = dist.Normal(0.0, 1.0, validate_args=True)
