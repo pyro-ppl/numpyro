@@ -29,50 +29,41 @@ dimensions, and event dimensions retain their meaning. Mapping a function
 that returns ``Normal(mean, 1).expand((4, 2))`` over means of shape ``(3, 2)``
 produces batch shape ``(3, 4, 2)``.
 
-``vmap`` still operates on individual leaves. Its mapped input dimensions must
-have the same size; ordinary distribution broadcasting does not broadcast
-those dimensions for ``vmap``. Use
+``vmap`` operates on individual leaves. Every leaf mapped along a given axis
+must already have the same size for that axis. Use
 ``numpyro.distributions.batch_util.vmap_over`` to specify which parameters
 are mapped when other parameters are shared. Its generic implementation
 selects stored PyTree fields. Registered adapters can also specify how a
-constructor argument maps to multiple fields. A custom ``out_axes`` can also
-produce a useful parameter container whose leaves are not broadcastable as a
-distribution until the matching ``in_axes`` removes that axis. Operational
-shape inference supports leading batch axes; inserting mapped axes into event
-dimensions does not reinterpret those dimensions as batch dimensions.
-Implicit expansion axes are singleton axes in the underlying parameters, not
-materialized copies: a wrapper of shape ``(3, 4, 2)`` can have a base of shape
-``(3, 1, 2)``. Mapping the wrapper's size-four axis is therefore not equivalent
-to mapping a size-four parameter axis. Map a factory or select valid leaf axes
-instead.
+constructor argument maps to multiple fields. Custom ``out_axes`` can arrange
+leaves for a later map. These containers may require matching ``in_axes``
+before their leaves broadcast for distribution operations. Use leading
+output axes to create a batched distribution directly. Event ranks continue
+to describe the trailing parameter axes.
 
-Shape inference uses array shapes, without inspecting parameter values or
-creating arrays containing shape information. Structural choices, such as
+Implicit expansion axes use singleton dimensions in the underlying
+parameters. A wrapper of shape ``(3, 4, 2)`` can have a base of shape
+``(3, 1, 2)``. To map over the wrapper's size-four dimension, map the factory
+that constructs it or select parameter leaves with a compatible axis size.
+
+Shape inference reads array shape metadata. Structural choices such as
 ``event_dim``, ``num_steps``, matrix dimension, and sampling algorithms remain
-static. Numerical count parameters are distinct from these choices: a mapped
-``Multinomial.total_count`` is numerical data, while ``total_count_max`` is a
-static bound required by its sampler when counts are traced.
-Concrete Python or NumPy counts provide this bound at construction time;
-densities and moments do not require a sampling bound.
-Callables in static metadata, such as an SDE function, are shared across
-mapped slices. Captured arrays in a callable are not PyTree leaves.
+static. ``Multinomial.total_count`` is a numerical leaf. For sampling with
+traced counts, set a static ``total_count_max``. Concrete Python or NumPy
+counts provide this bound at construction time. Density and moment methods
+can use traced counts directly. Callables in static metadata, such as an SDE
+function, share their captured values across mapped slices.
 
 Custom distribution subclasses preserve the historical explicit
 ``batch_shape`` and ``event_shape`` supplied to ``Distribution.__init__``.
-An opt-in on a built-in base class does not automatically opt in a downstream
-subclass. An implementation that wants parameter-derived shapes can declare
-``_pytree_derived_shapes = ("batch_shape",)`` on each concrete class and provide ordered
-``_shape_params`` pairs of parameter name and intrinsic rank, or override the
-protected ``_infer_batch_shape`` hook. To infer event shapes, include
-``"event_shape"`` in the tuple and implement ``_infer_event_shape``. These are
-implementation hooks; subclasses with dependent constraints or explicit
-shape properties do not need to change. Unflattening a distribution restores
-its fields without running its constructor or inspecting placeholder leaves.
-Canonical shape sources should be stored numerical parameters, not computed
-covariance properties, ``get_args()``, or dependent constraint properties.
-Inference hooks must return shape tuples without performing array computations,
-inspecting values, or populating caches. Constructor-time alignment adds only
-singleton dimensions and preserves input distributions and their concrete types.
+Each concrete subclass opts in independently. To infer batch shapes, declare
+``_pytree_derived_shapes = ("batch_shape",)`` and provide ordered ``_shape_params``
+pairs of parameter name and intrinsic rank, or override the protected
+``_infer_batch_shape`` hook. To infer event shapes, include ``"event_shape"``
+in the tuple and implement ``_infer_event_shape``. Use stored numerical
+parameters as canonical shape sources. Inference hooks return shape tuples
+from array metadata alone. Unflattening restores the stored attributes.
+Constructor-time alignment adds only singleton dimensions and preserves input
+distributions and their concrete types.
 
 For example, a subclass retaining Normal's parameter layout can opt in explicitly::
 
@@ -80,14 +71,13 @@ For example, a subclass retaining Normal's parameter layout can opt in explicitl
         _pytree_derived_shapes = ("batch_shape",)
         _shape_params = (("loc", 0), ("scale", 0))
 
-.. admonition:: Reviewer checkpoint: parameter-free shapes
+.. admonition:: Reviewer checkpoint for parameter-free shapes
 
    Parameter-free distributions with explicit shape arguments, such as
    ``ImproperUniform`` and ``TruncatedPolyaGamma``, retain static shape metadata.
    These declarations can exist independently of any numerical leaf that
-   carries a mapped axis. Mapping an unused input does not change their
-   explicit shapes.
-   Please review/double-check this decision and whether a future zero-size
+   carries a mapped axis. An unused mapped input leaves the explicit shapes
+   intact. Please double-check this decision and whether a future zero-size
    shape-tracking leaf is warranted for these distributions.
 
 Base Distribution
