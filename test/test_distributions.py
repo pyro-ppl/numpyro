@@ -4753,7 +4753,7 @@ def test_vmap_dist(jax_dist, sp_dist, params):
 
         samples_dist = sample(d)
         samples_batched_dist = jax.vmap(sample, in_axes=(out_axes,))(batched_d)
-        assert samples_batched_dist.shape == (1, *samples_dist.shape)
+        assert samples_batched_dist.shape == (1, *jnp.shape(samples_dist))
 
 
 # One independently varying numerical constructor argument per catalog class.
