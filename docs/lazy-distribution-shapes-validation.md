@@ -1,9 +1,10 @@
 # Lazy distribution shapes validation
 
-Implementation revision `3e10dbcb79d9e4bbbe1836df79dd26bd648fdf68`.
+Initial acceptance revision `3e10dbcb79d9e4bbbe1836df79dd26bd648fdf68`.
+Current acceptance revision `992c3331dc831f5209681f1305264e3c20896747`.
 Upstream comparison revision `fc7691c7c39f72d45b20374dfc1f2cabc68df0a7`
-from `origin/master`. The implementation and test sources were archived from
-those revisions before running acceptance checks.
+from `origin/master`. The frozen test runs used source archives from the
+recorded revisions.
 
 The original failure comes from a mismatch between PyTree data and auxiliary
 metadata. JAX stacks the parameter leaves from each factory call. The old
@@ -23,13 +24,37 @@ The first set of parallel CI shards was interrupted after it put pressure on
 system memory. Subsequent runs used one pytest process at a time. The partial
 JUnit results are retained as interrupted attempts.
 
-The full acceptance matrix is in progress. The broad modeling and inference
-jobs still require complete baseline and implementation results. The
-sections below identify the revision for each completed comparison.
+The first broad modeling run exposed two support-validation regressions in
+`3e10dbcb`. Three representative distribution families gave 33 passes
+upstream and 33 failures on the patch. Reducing event axes with JAX turned
+concrete NumPy support masks into tracers and suppressed validation warnings.
+Constructing a constant lower bound with JAX in RightTruncatedGamma also
+caused a tracer conversion error on a concrete observation. `9c0ff023`
+preserves the array type during the reduction and derives the truncated
+support from its upper bound. The Python 3.11 constraint selection on the
+updated source had 721 passes, 171 skips, and nine non-strict xpasses,
+including a new mapped support regression test.
+
+The preflight of the remaining 4,195 modeling cases on `9c0ff023` found
+one additional regression. Delta rejected a NumPy string sample that it
+previously returned unchanged. `6b546dfc` returns an already correctly shaped
+sample directly, while broadcasting when the log-density parameter adds batch
+axes. The handler regression passed upstream and after this fix. The preflight
+results remain separate from the full acceptance run.
+
+The full Python 3.11 modeling run on `5b521cb1` finished with 12,760 passes,
+5,323 skips, 55 xfails, 95 xpasses, and one failure in a catalog assertion.
+The assertion expected a `.shape` attribute on Delta's Python scalar sample.
+`992c3331` changes the assertion to `jnp.shape` and leaves the implementation
+identical. All three Delta cases in that catalog passed with this correction.
+
+The full acceptance matrix on `992c3331` is in progress. The sections below
+identify the revision for each completed comparison.
 
 Lint, formatting, header, and type checks passed on both Python versions.
-The extension example and README doctests passed on `0f261fd5` before the
-minimum-JAX compatibility and selective copula axis fixes.
+The README's 30 doctests also passed on `9c0ff023`. All 548 Sphinx doctests
+passed on that revision. Sphinx returned a warning for a short underline
+in the new extension section. `5b521cb1` corrected the heading.
 
 ## Focused results
 
@@ -46,6 +71,10 @@ scan outputs and carries, KL values and gradients, seeded expansion sampling,
 custom subclasses, caches and pickle round trips. Integration cases cover
 plates, reparameterization, scan log joints, enumeration, analytic ELBOs,
 Predictive, SVI, and NUTS.
+
+The minimum-JAX verification on `9c0ff023` passed 193 tests with and without
+tracer-leak checking. The Python 3.11 standard run on `5b521cb1` passed all
+194 focused tests.
 
 On JAX 0.7.0 the acceptance tests initially exposed five failures with two
 causes. The hurdle density called a JAX helper unavailable at that version.
@@ -102,6 +131,10 @@ and 37 skips. The test identities and skip reasons matched.
 The contrib shard reported 563 passes, 66 skips, and four expected
 failures on each revision and both Python versions. Test identities,
 skip reasons, and expected-failure reasons matched.
+
+The rest of the inference shard reported 812 passes and five skips in
+each of the four runs. All 817 test identities and the skip reasons matched
+between upstream and the implementation on both Python versions.
 
 ## Performance
 
