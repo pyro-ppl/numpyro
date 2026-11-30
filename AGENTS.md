@@ -4,12 +4,7 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 ## Environment
 
-Dependencies are managed with `uv` (`uv.lock` is committed). Dev tooling lives in PEP 735 dependency groups, not extras, so the `pip install -e '.[dev,...]'` line in `Makefile`/`CONTRIBUTING.md` is out of date. Mirror CI instead:
-
-```sh
-uv sync --extra cpu --group dev --group test            # core development
-uv sync --extra cpu --group dev --group test --group docs --group examples   # + docs / examples
-```
+Use the setup commands in [CONTRIBUTING.md](CONTRIBUTING.md#setup) for a development environment. The CPU extra selects the JAX backend, and PEP 735 dependency groups provide the development, test, documentation, and example tools. `make install` includes all four groups. The local `uv.lock` is ignored by Git.
 
 Prefix commands with `uv run` (or activate `.venv`). `funsor` is pulled from git (`[tool.uv.sources]`).
 
