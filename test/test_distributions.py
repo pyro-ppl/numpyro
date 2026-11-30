@@ -4176,15 +4176,18 @@ def test_polya_gamma(batch_shape, num_points=20000):
     rng_key = random.key(0)
 
     # test density approximately normalized
-    x = jnp.linspace(1.0e-6, d.truncation_point, num_points)
-    prob = (d.truncation_point / num_points) * jnp.exp(
-        logsumexp(d.log_prob(x), axis=-1)
+    x = jnp.linspace(1.0e-6, d.truncation_point, num_points).reshape(
+        (num_points,) + (1,) * len(batch_shape)
     )
+    lp = d.log_prob(x)
+    assert lp.shape == (num_points,) + batch_shape
+    prob = (d.truncation_point / num_points) * jnp.exp(logsumexp(lp, axis=0))
     assert_allclose(prob, jnp.ones(batch_shape), rtol=1.0e-4)
 
     # test mean of approximate sampler
     z = d.sample(rng_key, sample_shape=(3000,))
-    mean = jnp.mean(z, axis=-1)
+    assert z.shape == (3000,) + batch_shape
+    mean = jnp.mean(z, axis=0)
     assert_allclose(mean, 0.25 * jnp.ones(batch_shape), rtol=0.07)
 
 
