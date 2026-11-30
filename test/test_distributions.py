@@ -6910,9 +6910,11 @@ def test_poisson_cdf_support_limits(rate, compiled):
     assert jnp.isnan(dist.Poisson(rate).cdf(jnp.nan))
 
 
-@pytest.mark.parametrize("concentration1, concentration0", [(0.5, 0.5), (0.5, 0.3)])
-def test_beta_icdf_median(concentration1, concentration0):
-    d = dist.Beta(concentration1, concentration0)
-    expected = osp.beta(concentration1, concentration0).ppf(0.5)
-    assert_allclose(d.icdf(0.5), expected, rtol=1e-4)
-    assert_allclose(grad(d.icdf)(0.5), jnp.exp(-d.log_prob(expected)), rtol=1e-4)
+def test_beta_icdf_median():
+    # Just below 0.5, TFP's symmetry step rounds 1 - q back to 0.5.
+    half = jnp.array(0.5)
+    q = jnp.stack([half, jnp.nextafter(half, 0.0)])
+    d = dist.Beta(0.5, 0.3)
+    expected = osp.beta(0.5, 0.3).ppf(np.asarray(q))
+    assert_allclose(d.icdf(q), expected, rtol=1e-4)
+    assert_allclose(vmap(grad(d.icdf))(q), jnp.exp(-d.log_prob(expected)), rtol=1e-4)
