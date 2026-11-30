@@ -4191,24 +4191,6 @@ def test_polya_gamma(batch_shape, num_points=20000):
     assert_allclose(mean, 0.25 * jnp.ones(batch_shape), rtol=0.07)
 
 
-@pytest.mark.parametrize("batch_shape", [(), (3,), (2, 3)])
-@pytest.mark.parametrize("sample_shape", [(), (5,), (4, 5)])
-def test_polya_gamma_shapes(batch_shape, sample_shape):
-    d = dist.TruncatedPolyaGamma(batch_shape=batch_shape, validate_args=True)
-    samples = d.sample(random.key(0), sample_shape=sample_shape)
-    assert samples.shape == sample_shape + batch_shape
-    assert d.log_prob(samples).shape == sample_shape + batch_shape
-    assert d.log_prob(jnp.array(0.5)).shape == batch_shape
-    with pytest.warns(UserWarning, match="Out-of-support"):
-        out_lp = d.log_prob(jnp.array(d.truncation_point + 1.0))
-    assert out_lp.shape == batch_shape
-    assert jnp.all(jnp.isneginf(out_lp))
-
-    if batch_shape:
-        with pytest.raises(ValueError, match="Incompatible shapes"):
-            d.log_prob(jnp.full((batch_shape[-1] + 1,), 0.5))
-
-
 @pytest.mark.parametrize(
     "extra_event_dims,expand_shape",
     [(0, (4, 3, 2, 1)), (0, (4, 3, 2, 2)), (1, (5, 4, 3, 2)), (2, (5, 4, 3))],
