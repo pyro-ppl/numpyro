@@ -313,6 +313,7 @@ def test_run_progress_bar_matches_scan_path():
     result_scan = svi.run(random.key(1), 123, data, progress_bar=False)
     assert result_pbar.losses.shape == result_scan.losses.shape == (123,)
     assert result_pbar.losses.dtype == result_scan.losses.dtype
+    assert isinstance(result_pbar.losses, jax.Array)
     # the two paths run differently compiled programs (jitted python loop vs
     # lax.scan), so they can differ by a few ulps
     assert_allclose(result_pbar.losses, result_scan.losses, rtol=1e-5)
