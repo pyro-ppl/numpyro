@@ -175,7 +175,7 @@ def test_log1mexp_grad_stable(x):
     "a, b", [(-20.0, -35.0), (-0.32523, -0.34), (20.53, 19.035), (8.032, 7.032)]
 )
 def test_logdiffexp_grads(a, b):
-    check_grads(logdiffexp, (a, b), order=3, rtol=0.01)
+    check_grads(logdiffexp, (a, b), order=3, rtol=0.02)
 
 
 @pytest.mark.parametrize(

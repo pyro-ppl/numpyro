@@ -5,6 +5,7 @@ from collections import namedtuple
 from functools import partial
 import warnings
 
+import numpy as np
 import tqdm
 
 import jax
@@ -428,7 +429,8 @@ class SVI(object):
                             ),
                             refresh=False,
                         )
-            losses = jnp.stack(losses)
+            # stack on the host: jnp.stack on a list compiles one input per step
+            losses = jnp.asarray(np.stack(jax.device_get(losses)))
         else:
             svi_state, losses = lax.scan(body_fn, svi_state, None, length=num_steps)
 

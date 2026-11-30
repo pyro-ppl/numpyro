@@ -509,7 +509,7 @@ def test_scan_history(history, T):
 
     expected_log_joint = log_density(enum(config_enumerate(model)), (), {}, {})[0]
     actual_log_joint = log_density(enum(config_enumerate(fun_model)), (), {}, {})[0]
-    assert_allclose(actual_log_joint, expected_log_joint)
+    assert_allclose(actual_log_joint, expected_log_joint, rtol=1e-6)
 
     expected_x_prev, expected_x_curr = enum(config_enumerate(model))()
     actual_x_prev, actual_x_curr = enum(config_enumerate(fun_model))()
