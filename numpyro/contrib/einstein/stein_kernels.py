@@ -62,7 +62,7 @@ class RBFKernel(SteinKernel):
 
     where the bandwidth :math:`h` is computed using the median heuristic
 
-        :math:`h = \\frac{1}{\\log(m)} \\text{med}(\\|x-y\\|)`.
+        :math:`h = \\frac{1}{\\log(m)} \\text{med}(\\|x-y\\|)^2`.
 
     In the above :math:`m` is the number of particles.
 
@@ -204,10 +204,10 @@ class RandomFeatureKernel(SteinKernel):
 
         :math:`\\phi(z, w) = \\sqrt{2}\\cos\\left(\\sqrt{2/h}\\,w_1^Tz + w_0\\right)`,
 
-    where :math:`h` is the bandwidth computed using the median trick from :class:`~numpyro.constrib.einstein.RBFKernel`,
+    where :math:`h` is the bandwidth computed using the median trick from :class:`~numpyro.contrib.einstein.RBFKernel`,
     :math:`w_0\\sim\\text{Uni}([0,2\\pi])` and :math:`w_1\\sim\\mathcal{N}(0,I)`. The kernel approximates the
-    :class:`~numpyro.contrib.einstein.RBFKernel` :math:`\\exp(-\\|x-y\\|^2/h)` with the same :math:`h`, which equals
-    :math:`2h^2` in the notation of the reference.
+    :class:`~numpyro.contrib.einstein.RBFKernel` :math:`\\exp(-\\|x-y\\|^2/h)` with the same :math:`h`. The bandwidth
+    in eq. 6 of the reference corresponds to :math:`\\sqrt{h/2}` here.
 
     :param bandwidth_subset: How many particles should be used to calculate the bandwidth?
                              (default None, meaning all particles)

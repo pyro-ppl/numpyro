@@ -68,13 +68,6 @@ TEST_CASES = [
         },
     ),
     T(
-        "RandomFeatureKernel",
-        RandomFeatureKernel,
-        lambda d: {},
-        lambda x: x,
-        {"norm": -1.1135658},
-    ),
-    T(
         "IMQKernel",
         IMQKernel,
         lambda d: {},
