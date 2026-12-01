@@ -4525,10 +4525,7 @@ def test_kl_univariate(shape, p_dist, q_dist):
                 params[k] = np.exp(np.random.normal(size=shape))
             else:
                 raise ValueError(f"Missing pattern for param {k}.")
-        d = dist_class(**params)
-        if dist_class is dist.Kumaraswamy:
-            d.KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 1000
-        return d
+        return dist_class(**params)
 
     p = make_dist(p_dist)
     q = make_dist(q_dist)
@@ -4536,6 +4533,35 @@ def test_kl_univariate(shape, p_dist, q_dist):
     x = p.sample(random.key(0), (10000,)).copy()
     expected = jnp.mean((p.log_prob(x) - q.log_prob(x)), 0)
     assert_allclose(actual, expected, rtol=0.05)
+
+
+def test_kl_kumaraswamy_beta_reference_values():
+    # Reference values from adaptive quadrature in 50-digit arithmetic (mpmath).
+    # Kumaraswamy(1, 1) is Uniform(0, 1). A small concentration0 makes the
+    # series expansion of E[log(1 - X)] converge slowly, so a truncated series
+    # underestimates these by 7-70%.
+    params = np.array(
+        [
+            [1.0, 1.0, 2.0, 5.0],
+            [1.5, 0.9, 1.3, 2.2],
+            [0.5, 0.5, 2.0, 2.0],
+            [5.0, 0.2, 1.0, 1.5],
+            [10.0, 10.0, 3.0, 3.0],
+        ]
+    )
+    expected = np.array(
+        [1.5988026183, 0.7534339436, 1.1701621257, 6.6196577039, 1.1635868586]
+    )
+    a, b, alpha, beta = params.T
+
+    def kl(a, b, alpha, beta):
+        return kl_divergence(dist.Kumaraswamy(a, b), dist.Beta(alpha, beta))
+
+    assert_allclose(kl(a, b, alpha, beta), expected, rtol=1e-5)
+    grads = jax.grad(lambda *args: kl(*args).sum(), argnums=(0, 1, 2, 3))(
+        a, b, alpha, beta
+    )
+    assert all(np.all(np.isfinite(g)) for g in grads)
 
 
 @pytest.mark.parametrize("shape", [(3, 2, 10), (3, 2, 11), (10,), (11,)], ids=str)
