@@ -71,14 +71,8 @@ For example, a subclass retaining Normal's parameter layout can opt in explicitl
         _pytree_derived_shapes = ("batch_shape",)
         _shape_params = (("loc", 0), ("scale", 0))
 
-.. admonition:: Reviewer checkpoint for parameter-free shapes
-
-   Parameter-free distributions with explicit shape arguments, such as
-   ``ImproperUniform`` and ``TruncatedPolyaGamma``, retain static shape metadata.
-   These declarations can exist independently of any numerical leaf that
-   carries a mapped axis. An unused mapped input leaves the explicit shapes
-   intact. Please double-check this decision and whether a future zero-size
-   shape-tracking leaf is warranted for these distributions.
+Parameter-free distributions with explicit shape arguments, such as
+``ImproperUniform`` and ``TruncatedPolyaGamma``, retain static shape metadata.
 
 Base Distribution
 -----------------
