@@ -6908,3 +6908,13 @@ def test_poisson_cdf_support_limits(rate, compiled):
     expected[finite] = -osp.poisson.pmf(np.floor(np.asarray(values)[finite]), rate)
     assert_allclose(derivative, expected, atol=1e-6)
     assert jnp.isnan(dist.Poisson(rate).cdf(jnp.nan))
+
+
+def test_beta_icdf_median():
+    # Just below 0.5, TFP's symmetry step rounds 1 - q back to 0.5.
+    half = jnp.array(0.5)
+    q = jnp.stack([half, jnp.nextafter(half, 0.0)])
+    d = dist.Beta(0.5, 0.3)
+    expected = osp.beta(0.5, 0.3).ppf(np.asarray(q))
+    assert_allclose(d.icdf(q), expected, rtol=1e-4)
+    assert_allclose(vmap(grad(d.icdf))(q), jnp.exp(-d.log_prob(expected)), rtol=1e-4)
