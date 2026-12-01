@@ -1,6 +1,79 @@
 Distributions
 =============
 
+Distributions and JAX transformations
+-------------------------------------
+
+Distributions are JAX pytrees. Numerical parameters are leaves, so a
+distribution can be returned from ``jax.jit``, ``jax.vmap``, or ``jax.lax.scan``.
+For built-in distributions whose shapes are determined by their parameters,
+``batch_shape`` and ``event_shape`` are inferred from the current parameter
+shapes. Adding a leading axis to those parameters therefore adds a batch axis
+to the returned distribution::
+
+    >>> import jax
+    >>> import jax.numpy as jnp
+    >>> import numpyro.distributions as dist
+    >>> means = jnp.arange(6.).reshape(3, 2)
+    >>> normals = jax.vmap(lambda mean: dist.Normal(mean, jnp.ones_like(mean)))(means)
+    >>> normals.batch_shape
+    (3, 2)
+    >>> normals.mean.shape
+    (3, 2)
+    >>> normals.sample(jax.random.key(0), (5,)).shape
+    (5, 3, 2)
+
+This also applies to wrappers such as ``expand``, ``to_event``, and ``mask``.
+Expansion dimensions retain their position relative to the underlying batch
+dimensions, and event dimensions retain their meaning. Mapping a function
+that returns ``Normal(mean, 1).expand((4, 2))`` over means of shape ``(3, 2)``
+produces batch shape ``(3, 4, 2)``.
+
+``vmap`` operates on individual leaves. Every leaf mapped along a given axis
+must already have the same size for that axis. Use
+``numpyro.distributions.batch_util.vmap_over`` to specify which parameters
+are mapped when other parameters are shared. Its generic implementation
+selects stored PyTree fields. Registered adapters can also specify how a
+constructor argument maps to multiple fields. Custom ``out_axes`` can arrange
+leaves for a later map. These containers may require matching ``in_axes``
+before their leaves broadcast for distribution operations. Use leading
+output axes to create a batched distribution directly. Event ranks continue
+to describe the trailing parameter axes.
+
+Implicit expansion axes use singleton dimensions in the underlying
+parameters. A wrapper of shape ``(3, 4, 2)`` can have a base of shape
+``(3, 1, 2)``. To map over the wrapper's size-four dimension, map the factory
+that constructs it or select parameter leaves with a compatible axis size.
+
+Shape inference reads array shape metadata. Structural choices such as
+``event_dim``, ``num_steps``, matrix dimension, and sampling algorithms remain
+static. ``Multinomial.total_count`` is a numerical leaf. For sampling with
+traced counts, set a static ``total_count_max``. Concrete Python or NumPy
+counts provide this bound at construction time. Density and moment methods
+can use traced counts directly. Callables in static metadata, such as an SDE
+function, share their captured values across mapped slices.
+
+Custom distribution subclasses preserve the historical explicit
+``batch_shape`` and ``event_shape`` supplied to ``Distribution.__init__``.
+Each concrete subclass opts in independently. To infer batch shapes, declare
+``_pytree_derived_shapes = ("batch_shape",)`` and provide ordered ``_shape_params``
+pairs of parameter name and intrinsic rank, or override the protected
+``_infer_batch_shape`` hook. To infer event shapes, include ``"event_shape"``
+in the tuple and implement ``_infer_event_shape``. Use stored numerical
+parameters as canonical shape sources. Inference hooks return shape tuples
+from array metadata alone. Unflattening restores the stored attributes.
+Constructor-time alignment adds only singleton dimensions and preserves input
+distributions and their concrete types.
+
+For example, a subclass retaining Normal's parameter layout can opt in explicitly::
+
+    class MyNormal(dist.Normal):
+        _pytree_derived_shapes = ("batch_shape",)
+        _shape_params = (("loc", 0), ("scale", 0))
+
+Parameter-free distributions with explicit shape arguments, such as
+``ImproperUniform`` and ``TruncatedPolyaGamma``, retain static shape metadata.
+
 Base Distribution
 -----------------
 

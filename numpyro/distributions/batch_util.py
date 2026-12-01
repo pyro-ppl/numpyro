@@ -201,12 +201,13 @@ def _vmap_over_gaussian_copula(
     dist_axes = _default_vmap_over(
         dist, marginal_dist=marginal_dist, correlation_matrix=correlation_matrix
     )
+    correlation_axis = (
+        correlation_matrix if correlation_matrix is not None else correlation_cholesky
+    )
     dist_axes.base_dist = vmap_over(
         dist.base_dist,
-        loc=correlation_matrix if correlation_matrix == 0 else correlation_cholesky,
-        scale_tril=correlation_matrix
-        if correlation_matrix == 0
-        else correlation_cholesky,
+        loc=correlation_axis,
+        scale_tril=correlation_axis,
         covariance_matrix=correlation_matrix,
     )
     return dist_axes
@@ -412,7 +413,6 @@ def _vmap_over_left_truncated_gamma(dist: LeftTruncatedGamma, low=None):
 def _vmap_over_right_truncated_gamma(dist: RightTruncatedGamma, high=None):
     dist_axes = _default_vmap_over(dist, high=high)
     dist_axes.base_dist = None
-    dist_axes._support = vmap_over(dist._support, lower_bound=None, upper_bound=high)
     return dist_axes
 
 
@@ -443,8 +443,12 @@ def _vmap_over_beta_binomial(
 
 
 @vmap_over.register
-def _vmap_over_dirichlet_multinomial(dist: DirichletMultinomial, concentration=None):
-    dist_axes = _default_vmap_over(dist, concentration=concentration)
+def _vmap_over_dirichlet_multinomial(
+    dist: DirichletMultinomial, concentration=None, total_count=None
+):
+    dist_axes = _default_vmap_over(
+        dist, concentration=concentration, total_count=total_count
+    )
     dist_axes._dirichlet = vmap_over(dist._dirichlet, concentration=concentration)
     return dist_axes
 
@@ -530,6 +534,22 @@ def promote_batch_shape(d: Distribution):
 
 @promote_batch_shape.register
 def _default_promote_batch_shape(d: Distribution):
+    if "batch_shape" in type(d).__dict__.get("_pytree_derived_shapes", ()):
+        data, aux = d.tree_flatten()
+        changed = False
+
+        def promote_child(x):
+            nonlocal changed
+            result = promote_batch_shape(x) if isinstance(x, Distribution) else x
+            changed |= result is not x
+            return result
+
+        new_data = jax.tree.map(
+            promote_child,
+            data,
+            is_leaf=lambda x: isinstance(x, Distribution),
+        )
+        return type(d).tree_unflatten(aux, new_data) if changed else d
     attr_batch_shapes = [d.batch_shape]
     for attr_name, constraint in d.arg_constraints.items():
         try:
@@ -547,51 +567,38 @@ def _default_promote_batch_shape(d: Distribution):
 
 @promote_batch_shape.register
 def _promote_batch_shape_expanded(d: ExpandedDistribution):
-    orig_delta_batch_shape = d.batch_shape[
-        : len(d.batch_shape) - len(d.base_dist.batch_shape)
-    ]
-
-    # shallow copies are enough here: the only in-place updates below are to the
-    # `_batch_shape` attributes of these two fresh copies, not to shared data
+    base_dist = promote_batch_shape(d.base_dist)
+    if base_dist is d.base_dist and "batch_shape" in type(d).__dict__.get(
+        "_pytree_derived_shapes", ()
+    ):
+        return d
     new_self = copy.copy(d)
-    new_self.base_dist = copy.copy(d.base_dist)
-
-    # new dimensions coming from a vmap or numpyro scan/enum operation
-    promoted_base_dist = promote_batch_shape(new_self.base_dist)
-    new_shapes_elems = promoted_base_dist.batch_shape[
-        : len(promoted_base_dist.batch_shape) - len(d.base_dist.batch_shape)
-    ]
-
-    # The new dimensions are appended in front of the previous ExpandedDistribution
-    # batch dimensions. However, these batch dimensions are now present in
-    # the base distribution. Thus the dimensions present in the original
-    # ExpandedDistribution batch_shape, but not in the original base distribution
-    # batch_shape are now intermediate dimensions: to maintain broadcastability,
-    # the attribute of the batch distribution are expanded with such intermediate
-    # dimensions.
-    new_self._batch_shape = (*new_shapes_elems, *d.batch_shape)
-
-    new_self.base_dist._batch_shape = (
-        *new_shapes_elems,
-        *tuple(1 for _ in orig_delta_batch_shape),
-        *d.base_dist.batch_shape,
-    )
-    new_axes_locs = range(
-        len(new_shapes_elems),
-        len(new_shapes_elems) + len(orig_delta_batch_shape),
-    )
-    new_base_dist = jax.tree.map(
-        lambda x: jnp.expand_dims(x, axis=new_axes_locs), new_self.base_dist
-    )
-
-    new_self.base_dist = new_base_dist
+    # Legacy distributions may still need scan's historical metadata repair.
+    # Insert formerly leading expansion axes after newly discovered batch axes.
+    old_base_ndims = len(d.base_dist.batch_shape)
+    added_ndims = len(base_dist.batch_shape) - old_base_ndims
+    expanded_ndims = len(d.batch_shape) - old_base_ndims
+    if added_ndims > 0 and expanded_ndims > 0:
+        axes = tuple(range(added_ndims, added_ndims + expanded_ndims))
+        base_dist = jax.tree.map(lambda x: jnp.expand_dims(x, axes), base_dist)
+        base_dist._batch_shape = (
+            *base_dist.batch_shape[:added_ndims],
+            *((1,) * expanded_ndims),
+            *base_dist.batch_shape[added_ndims:],
+        )
+    new_self.base_dist = base_dist
+    new_self._batch_shape = new_self._infer_batch_shape()
     return new_self
 
 
 @promote_batch_shape.register
 def _promote_batch_shape_masked(d: MaskedDistribution):
-    new_self = copy.copy(d)
     new_base_dist = promote_batch_shape(d.base_dist)
+    if new_base_dist is d.base_dist and "batch_shape" in type(d).__dict__.get(
+        "_pytree_derived_shapes", ()
+    ):
+        return d
+    new_self = copy.copy(d)
     new_self._batch_shape = new_base_dist.batch_shape
     new_self.base_dist = new_base_dist
     return new_self
@@ -599,9 +606,14 @@ def _promote_batch_shape_masked(d: MaskedDistribution):
 
 @promote_batch_shape.register
 def _promote_batch_shape_independent(d: Independent):
-    new_self = copy.copy(d)
     new_base_dist = promote_batch_shape(d.base_dist)
-    new_self._batch_shape = new_base_dist.batch_shape[: -d.event_dim]
+    if new_base_dist is d.base_dist and "batch_shape" in type(d).__dict__.get(
+        "_pytree_derived_shapes", ()
+    ):
+        return d
+    new_self = copy.copy(d)
+    cut = len(new_base_dist.batch_shape) - d.reinterpreted_batch_ndims
+    new_self._batch_shape = new_base_dist.batch_shape[:cut]
     new_self.base_dist = new_base_dist
     return new_self
 

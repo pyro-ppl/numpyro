@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import copy
 from typing import Optional
 
 from jax import Array, lax
@@ -11,7 +12,7 @@ from jax.typing import ArrayLike
 from numpyro._typing import NumLike, PyTree
 from numpyro.distributions.constraints import real_vector
 from numpyro.distributions.transforms import Transform
-from numpyro.distributions.util import array_equiv
+from numpyro.distributions.util import _shape, array_equiv, promote_shapes
 from numpyro.util import fori_loop
 
 
@@ -53,6 +54,24 @@ class InverseAutoregressiveTransform(Transform[NumLike]):
         self.log_scale_min_clip = log_scale_min_clip
         self.log_scale_max_clip = log_scale_max_clip
 
+    def _with_shape(self, shape: tuple[int, ...]) -> Transform:
+        result = copy.copy(self)
+        result._inv = None
+        result.log_scale_min_clip, result.log_scale_max_clip = promote_shapes(
+            self.log_scale_min_clip, self.log_scale_max_clip, shape=shape
+        )
+        return result
+
+    def forward_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            shape,
+            _shape(self.log_scale_min_clip),
+            _shape(self.log_scale_max_clip),
+        )
+
+    def inverse_shape(self, shape: tuple[int, ...]) -> tuple[int, ...]:
+        return self.forward_shape(shape)
+
     def __call__(self, x: NumLike) -> NumLike:
         """
         :param numpy.ndarray x: the input into the transform
@@ -65,7 +84,8 @@ class InverseAutoregressiveTransform(Transform[NumLike]):
             log_scale, self.log_scale_min_clip, self.log_scale_max_clip
         )
         scale = jnp.exp(log_scale)
-        return scale * x + mean, log_scale
+        y = scale * x + mean
+        return y, jnp.broadcast_to(log_scale, jnp.shape(y))
 
     def _inverse(self, y: NumLike) -> NumLike:
         """
@@ -83,7 +103,12 @@ class InverseAutoregressiveTransform(Transform[NumLike]):
             x = (y - mean) * inverse_scale
             return x
 
-        x = fori_loop(0, jnp.shape(y)[-1], _update_x, jnp.zeros(jnp.shape(y)))
+        x = fori_loop(
+            0,
+            jnp.shape(y)[-1],
+            _update_x,
+            jnp.zeros(self.inverse_shape(jnp.shape(y))),
+        )
         return x
 
     def log_abs_det_jacobian(

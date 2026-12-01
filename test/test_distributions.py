@@ -4577,7 +4577,7 @@ def test_vmapped_binomial_p0():
     jax.vmap(sample_binomial_withp0)(random.split(random.key(0), 1))
 
 
-def _get_vmappable_dist_init_params(jax_dist):
+def _get_vmappable_dist_init_params(jax_dist, *, include_generic=False):
     if jax_dist.__name__ == ("_TruncatedCauchy"):
         return [2, 3]
     elif jax_dist.__name__ == ("_TruncatedNormal"):
@@ -4606,9 +4606,17 @@ def _get_vmappable_dist_init_params(jax_dist):
         init_parameters = list(inspect.signature(jax_dist.__init__).parameters.keys())[
             1:
         ]
-        vmap_over_parameters = list(
-            inspect.signature(vmap_over.dispatch(jax_dist)).parameters.keys()
-        )[1:]
+        dispatch = vmap_over.dispatch(jax_dist)
+        if dispatch is vmap_over.dispatch(dist.Distribution):
+            if not include_generic:
+                # Generic kwargs specify stored data fields, not constructor
+                # dependencies (e.g. covariance_matrix -> scale_tril in MVN).
+                # Only explicit registrations declare constructor-parameter
+                # semantics for selective custom output axes.
+                return []
+            vmap_over_parameters = set(jax_dist.arg_constraints)
+        else:
+            vmap_over_parameters = list(inspect.signature(dispatch).parameters)[1:]
         return list(
             [
                 i
@@ -4641,14 +4649,30 @@ def _tree_equal(t1, t2):
 )
 def test_vmap_dist(jax_dist, sp_dist, params):
     param_names = list(inspect.signature(jax_dist).parameters.keys())
-    vmappable_param_idxs = _get_vmappable_dist_init_params(jax_dist)
-    vmappable_param_idxs = vmappable_param_idxs[: len(params)]
+    vmappable_param_idxs = _get_vmappable_dist_init_params(
+        jax_dist, include_generic=True
+    )
+    vmappable_param_idxs = [i for i in vmappable_param_idxs if i < len(params)]
+    registered_param_idxs = [
+        i for i in _get_vmappable_dist_init_params(jax_dist) if i < len(params)
+    ]
 
-    if len(vmappable_param_idxs) == 0:
-        return
+    if jax_dist is _ImproperWrapper:
+        pytest.skip("Parameter-free explicit shapes need a separate batching policy")
+    assert vmappable_param_idxs, f"Missing vmap parameter coverage for {jax_dist}"
+
+    kwargs = {}
+    if jax_dist in (
+        dist.DirichletMultinomial,
+        dist.MultinomialProbs,
+        dist.MultinomialLogits,
+    ):
+        # Sampling inside vmap needs the same static upper bound on both sides
+        # of the round trip, including when the count itself is mapped.
+        kwargs["total_count_max"] = int(np.max(params[1]))
 
     def make_jax_dist(*params):
-        return jax_dist(*params)
+        return jax_dist(*params, **kwargs)
 
     def sample(d: dist.Distribution):
         return d.sample(random.key(0))
@@ -4662,7 +4686,7 @@ def test_vmap_dist(jax_dist, sp_dist, params):
         # operations like jax.tree.map to fail, since these functions
         # compare the pytree def of each of the arguments using ==
         # which is ambiguous for array-like objects.
-        return
+        pytest.skip("Sparse CAR stores a CSR matrix in static pytree metadata")
 
     in_out_axes_cases = [
         # vmap over all args
@@ -4682,7 +4706,7 @@ def test_vmap_dist(jax_dist, sp_dist, params):
                 [0 if i == idx else None for i in range(len(params))],
                 vmap_over(d, **{param_names[idx]: 0}),
             )
-            for idx in vmappable_param_idxs
+            for idx in registered_param_idxs
             if params[idx] is not None
         ),
         # vmap over a single arg, axis=1, (out single attribute, axis=1)
@@ -4691,9 +4715,9 @@ def test_vmap_dist(jax_dist, sp_dist, params):
                 [1 if i == idx else None for i in range(len(params))],
                 vmap_over(d, **{param_names[idx]: 1}),
             )
-            for idx in vmappable_param_idxs
-            if isinstance(params[idx], jnp.ndarray)
-            and jnp.array(params[idx]).ndim > 0
+            for idx in registered_param_idxs
+            if isinstance(params[idx], (np.ndarray, jax.Array))
+            and np.ndim(params[idx]) > 0
             # skip this distribution because _GeneralMixture.__init__ turns
             # 1d inputs into 0d attributes, thus breaks the expectations of
             # the vmapping test case where in_axes=1, only done for rank>=1 tensors.
@@ -4721,10 +4745,259 @@ def test_vmap_dist(jax_dist, sp_dist, params):
             batched_d, d
         )
         assert eq == jnp.array([True])
+        if isinstance(out_axes, int):
+            # All factory outputs support direct mapping/slicing of their
+            # leading leaf axes, including classes without a vmap_over adapter.
+            sliced = jax.tree.map(lambda leaf: leaf[0], batched_d)
+            assert _tree_equal(sliced, d)
 
         samples_dist = sample(d)
         samples_batched_dist = jax.vmap(sample, in_axes=(out_axes,))(batched_d)
-        assert samples_batched_dist.shape == (1, *samples_dist.shape)
+        assert samples_batched_dist.shape == (1, *jnp.shape(samples_dist))
+
+
+# One independently varying numerical constructor argument per catalog class.
+# Keep this explicit: dimension, event_dim, num_steps, total_count_max, and
+# sample_method are semantic metadata, even when their values are integers.
+_VMAP_CATALOG_PARAMETERS = {
+    **dict.fromkeys(
+        (
+            "AsymmetricLaplace AsymmetricLaplaceQuantile Cauchy CirculantNormal "
+            "Gumbel Laplace Levy Logistic LogNormal LowRankMultivariateNormal "
+            "MatrixNormal MultivariateNormal MultivariateStudentT Normal "
+            "SoftLaplace StudentT VonMises CAR"
+        ).split(),
+        "loc",
+    ),
+    **dict.fromkeys(
+        (
+            "BernoulliLogits BinomialLogits CategoricalLogits GeometricLogits "
+            "MultinomialLogits NegativeBinomialLogits RelaxedBernoulliLogits"
+        ).split(),
+        "logits",
+    ),
+    **dict.fromkeys(
+        (
+            "BernoulliProbs BinomialProbs CategoricalProbs GeometricProbs "
+            "MultinomialProbs NegativeBinomialProbs"
+        ).split(),
+        "probs",
+    ),
+    **dict.fromkeys(
+        (
+            "Beta BetaBinomial BetaNegativeBinomial GaussianCopulaBeta Kumaraswamy"
+        ).split(),
+        "concentration1",
+    ),
+    **dict.fromkeys(
+        (
+            "BetaProportion Dagum Dirichlet DirichletMultinomial Gamma GammaPoisson "
+            "Gompertz InverseGamma InverseWishart InverseWishartCholesky LKJ "
+            "LKJCholesky NegativeBinomial2 ProjectedNormal Wishart WishartCholesky"
+        ).split(),
+        "concentration",
+    ),
+    **dict.fromkeys(
+        "GaussianRandomWalk HalfCauchy HalfNormal Pareto Weibull ZeroSumNormal".split(),
+        "scale",
+    ),
+    **dict.fromkeys("Exponential Poisson ZeroInflatedPoisson".split(), "rate"),
+    **dict.fromkeys("HurdleGamma HurdleLogNormal HurdlePoisson".split(), "gate"),
+    **dict.fromkeys("DoublyTruncatedPowerLaw LowerTruncatedPowerLaw".split(), "alpha"),
+    **dict.fromkeys("DiscreteUniform LogUniform Uniform".split(), "high"),
+    **dict.fromkeys(
+        "RightTruncatedGamma TwoSidedTruncatedDistribution TwoSidedTruncatedGamma".split(),
+        "high",
+    ),
+    "Chi2": "df",
+    "Delta": "v",
+    "EulerMaruyama": "t",
+    "GaussianStateSpace": "transition_matrix",
+    "LeftTruncatedGamma": "low",
+    "OrderedLogistic": "predictor",
+    "SineBivariateVonMises": "phi_loc",
+}
+
+_VMAP_CATALOG_CUSTOM_CLASSES = {
+    "FoldedNormal",
+    "SparsePoisson",
+    "ZeroInflatedPoissonLogits",
+    "SineSkewedUniform",
+    "SineSkewedVonMises",
+    "SineSkewedVonMisesBatched",
+    "_GaussianMixture",
+    "_Gaussian2DMixture",
+    "_GeneralMixture",
+    "_General2DMixture",
+    "_SparseCAR",
+    "_ImproperWrapper",
+}
+_VMAP_CATALOG_FACTORIES = {
+    "_TruncatedCauchy",
+    "_TruncatedNormal",
+    "_TruncatedGamma",
+    "_LeftCensoredHalfNormal",
+    "_LeftCensoredNormal",
+    "_LeftCensoredPoisson",
+    "_RightCensoredNormal",
+    "_RightCensoredPoisson",
+    "_RightCensoredWeibull",
+    "_IntervalCensoredNormal",
+    "_IntervalCensoredPoisson",
+    "_IntervalCensoredWeibull",
+}
+
+_VMAP_CATALOG_MISSING_MOMENTS = {
+    "mean": {
+        "EulerMaruyama",
+        "LKJCholesky",
+        "RelaxedBernoulliLogits",
+        "LowerTruncatedPowerLaw",
+        "DoublyTruncatedPowerLaw",
+        # The generic two-sided fixture wraps Laplace; its moments are not
+        # implemented (the Normal and Cauchy variants have analytic moments).
+        "TwoSidedTruncatedDistribution",
+    },
+    "variance": {
+        "EulerMaruyama",
+        "Gompertz",
+        "LKJ",
+        "LKJCholesky",
+        "MatrixNormal",
+        "CAR",
+        "RelaxedBernoulliLogits",
+        "LowerTruncatedPowerLaw",
+        "DoublyTruncatedPowerLaw",
+        "SineBivariateVonMises",
+        "ProjectedNormal",
+        "TwoSidedTruncatedDistribution",
+    },
+}
+
+
+def _catalog_vmap_cases():
+    cases = {}
+    for case in CONTINUOUS + DISCRETE + DIRECTIONAL:
+        cls, _, params = case.values if hasattr(case, "values") else case
+        name = cls.__name__
+        if name in _VMAP_CATALOG_PARAMETERS and name not in cases:
+            idx = list(inspect.signature(cls).parameters).index(
+                _VMAP_CATALOG_PARAMETERS[name]
+            )
+            if idx < len(params) and params[idx] is not None:
+                if name == "CategoricalProbs" and np.shape(params[idx])[-1] == 1:
+                    continue
+                cases[name] = pytest.param(cls, params, idx, id=name)
+    return list(cases.values())
+
+
+def test_vmap_catalog_coverage_is_explicit():
+    names = {
+        (case.values[0] if hasattr(case, "values") else case.jax_dist).__name__
+        for case in CONTINUOUS + DISCRETE + DIRECTIONAL
+    }
+    assert names == (
+        set(_VMAP_CATALOG_PARAMETERS)
+        | _VMAP_CATALOG_CUSTOM_CLASSES
+        | _VMAP_CATALOG_FACTORIES
+    )
+    assert {case.id for case in _catalog_vmap_cases()} == set(_VMAP_CATALOG_PARAMETERS)
+    # Helpers that subclass a builtin deliberately exercise the legacy custom
+    # subclass contract in test_vmap_dist. Factory wrappers are tested there
+    # and in test_lazy_transform_shapes; neither silently opts a subclass in.
+
+
+def test_exported_distribution_shape_coverage_is_explicit():
+    public = {
+        name
+        for name in dir(dist)
+        if inspect.isclass(getattr(dist, name))
+        and issubclass(getattr(dist, name), dist.Distribution)
+    }
+    # These wrappers have dedicated composition tests in the three lazy-shape
+    # test modules, rather than scalar constructor rows in this catalog.
+    wrappers = {
+        "ExpandedDistribution",
+        "FoldedDistribution",
+        "GaussianCopula",
+        "HurdleLogits",
+        "HurdleProbs",
+        "Independent",
+        "IntervalCensoredDistribution",
+        "LeftCensoredDistribution",
+        "LeftTruncatedDistribution",
+        "MaskedDistribution",
+        "MixtureGeneral",
+        "MixtureSameFamily",
+        "RightCensoredDistribution",
+        "RightTruncatedDistribution",
+        "SineSkewed",
+        "TransformedDistribution",
+        "Unit",
+        "ZeroInflatedLogits",
+        "ZeroInflatedProbs",
+    }
+    # Abstract or parameter-free: there is no numerical parameter from which
+    # to infer a mapped dimension. Keep that policy decision visible.
+    explicit_metadata = {"Distribution", "ImproperUniform", "TruncatedPolyaGamma"}
+    assert public == set(_VMAP_CATALOG_PARAMETERS) | wrappers | explicit_metadata
+
+
+def _vary_catalog_parameter(value, name, cls):
+    value = jnp.asarray(value)
+    if name == "probs" or name == "gate":
+        constraint = cls.arg_constraints[name]
+        if constraint.event_dim:
+            target = jnp.arange(1, value.shape[-1] + 1)
+            target = target / target.sum()
+        else:
+            target = 0.5
+        return jnp.stack(
+            [value, 0.9 * value + 0.1 * target, 0.8 * value + 0.2 * target]
+        )
+    if name == "logits" and cls.arg_constraints[name].event_dim:
+        offset = jnp.linspace(-0.2, 0.3, value.shape[-1])
+        return jnp.stack([value, value + offset, value - offset])
+    if name in {"loc", "logits", "v", "predictor", "phi_loc"}:
+        return jnp.stack([value, value + 0.2, value - 0.1])
+    if name == "high":
+        return jnp.stack([value, value + 1, value + 2])
+    if name == "low":
+        return jnp.stack([value, value * 0.9, value * 0.8])
+    if name == "concentration" and cls is dist.ProjectedNormal:
+        return jnp.stack([value, value + 0.2, value - 0.1])
+    return jnp.stack([value, value * 1.1, value * 1.2])
+
+
+@pytest.mark.parametrize("cls, params, index", _catalog_vmap_cases())
+def test_vmap_catalog_operates_on_varying_parameters(cls, params, index):
+    name = _VMAP_CATALOG_PARAMETERS[cls.__name__]
+    values = _vary_catalog_parameter(params[index], name, cls)
+    assert not np.array_equal(values[0], values[-1]), (cls, name)
+
+    def make(value):
+        args = list(params)
+        args[index] = value
+        return cls(*args)
+
+    d = jax.vmap(make)(values)
+    slices = [make(value) for value in values]
+    assert d.batch_shape == (3,) + slices[0].batch_shape
+    assert d.event_shape == slices[0].event_shape
+    samples = d.sample(random.key(8), (2,))
+    assert samples.shape == (2,) + d.batch_shape + d.event_shape
+    expected = jnp.stack(
+        [p.log_prob(samples[:, i]) for i, p in enumerate(slices)], axis=1
+    )
+    assert_allclose(d.log_prob(samples), expected, rtol=2e-5, atol=2e-5)
+    assert_array_equal(d.support(samples), jnp.ones(expected.shape, dtype=bool))
+    for moment, unavailable in _VMAP_CATALOG_MISSING_MOMENTS.items():
+        if cls.__name__ in unavailable:
+            with pytest.raises(NotImplementedError):
+                getattr(slices[0], moment)
+        else:
+            expected_moment = jnp.stack([getattr(p, moment) for p in slices])
+            assert_allclose(getattr(d, moment), expected_moment, rtol=2e-5, atol=2e-5)
 
 
 def test_vmap_validate_args():
@@ -4742,9 +5015,13 @@ def test_vmap_validate_args():
     assert not v_dist._validate_args
 
 
+class _LegacyNormal(dist.Normal):
+    pass
+
+
 def test_promote_batch_shape_shares_data_and_preserves_input():
     loc = jnp.zeros((2, 3))
-    d = jax.vmap(lambda loc: dist.Normal(loc, 1.0))(loc)
+    d = jax.vmap(lambda loc: _LegacyNormal(loc, 1.0))(loc)
     assert d.batch_shape == (3,)
 
     promoted = promote_batch_shape(d)
@@ -4758,14 +5035,25 @@ def test_promote_batch_shape_shares_data_and_preserves_input():
 def test_promote_batch_shape_expanded_preserves_input():
     loc = jnp.zeros((2, 3))
     d = jax.vmap(lambda loc: dist.Normal(loc, 1.0).expand((4, 3)))(loc)
-    assert d.batch_shape == (4, 3)
+    assert d.batch_shape == (2, 4, 3)
 
     promoted = promote_batch_shape(d)
     assert promoted.batch_shape == (2, 4, 3)
     assert promoted.log_prob(jnp.zeros((2, 4, 3))).shape == (2, 4, 3)
     # the input distribution and its base distribution are not mutated
-    assert d.batch_shape == (4, 3)
-    assert d.base_dist.batch_shape == (3,)
+    assert d.batch_shape == (2, 4, 3)
+    assert d.base_dist.batch_shape == (2, 1, 3)
+
+
+def test_promote_batch_shape_inferred_shape_needs_no_repair():
+    loc = jnp.arange(6.0).reshape(2, 3)
+    d = jax.vmap(lambda loc: dist.Normal(loc, 1.0))(loc)
+    assert d.batch_shape == (2, 3)
+    promoted = promote_batch_shape(d)
+    assert promoted.batch_shape == d.batch_shape
+    assert promoted.loc is d.loc
+    assert_allclose(promoted.log_prob(loc), d.log_prob(loc))
+    assert promote_batch_shape(promoted).batch_shape == d.batch_shape
 
 
 def test_explicit_validate_args():
@@ -5013,13 +5301,13 @@ def test_consistent_pytree() -> None:
         (
             dist.Normal,
             ("loc", "scale"),
-            ("_validate_args", "_batch_shape", "_event_shape"),
+            ("_validate_args", "_event_shape"),
         ),
         # NegativeBinomial2 and its base GammaPoisson both declare "concentration"
         (
             dist.NegativeBinomial2,
             ("concentration", "rate", "_gamma"),
-            ("_validate_args", "_batch_shape", "_event_shape"),
+            ("_validate_args", "_event_shape"),
         ),
         (
             dist.CAR,
@@ -5028,8 +5316,6 @@ def test_consistent_pytree() -> None:
                 "_validate_args",
                 "is_sparse",
                 "adj_matrix",
-                "_batch_shape",
-                "_event_shape",
             ),
         ),
         (
@@ -5039,8 +5325,6 @@ def test_consistent_pytree() -> None:
                 "_validate_args",
                 "_mask",
                 "has_enumerate_support",
-                "_batch_shape",
-                "_event_shape",
             ),
         ),
     ],

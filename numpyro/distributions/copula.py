@@ -86,6 +86,7 @@ class GaussianCopula(Distribution):
     ]
 
     pytree_data_fields = ("marginal_dist", "base_dist")
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
 
     def __init__(
         self,
@@ -109,12 +110,22 @@ class GaussianCopula(Distribution):
             self.marginal_dist.batch_shape[:-1],
             self.base_dist.batch_shape,
         )
+        self.marginal_dist = marginal_dist._with_batch_ndims(len(batch_shape) + 1)
+        self.base_dist = self.base_dist._with_batch_ndims(len(batch_shape))
 
         super(GaussianCopula, self).__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
             validate_args=validate_args,
         )
+
+    def _infer_batch_shape(self):
+        return lax.broadcast_shapes(
+            self.marginal_dist.batch_shape[:-1], self.base_dist.batch_shape
+        )
+
+    def _infer_event_shape(self):
+        return self.base_dist.event_shape
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
@@ -211,6 +222,7 @@ class GaussianCopulaBeta(GaussianCopula):
     }
     support = constraints.independent(constraints.unit_interval, 1)
     pytree_data_fields = ("concentration1", "concentration0")
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
 
     def __init__(
         self,
@@ -230,3 +242,6 @@ class GaussianCopulaBeta(GaussianCopula):
             correlation_cholesky,
             validate_args=validate_args,
         )
+        assert isinstance(self.marginal_dist, Beta)
+        self.concentration1 = self.marginal_dist.concentration1
+        self.concentration0 = self.marginal_dist.concentration0

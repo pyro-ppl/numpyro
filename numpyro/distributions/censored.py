@@ -99,6 +99,14 @@ class LeftCensoredDistribution(Distribution):
             >>> loglik = surv_dist.log_prob(jnp.array([2., 4., 6.]))
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("censored", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"censored": constraints.boolean}
     pytree_data_fields = ("base_dist", "censored", "_support")
 
@@ -128,18 +136,16 @@ class LeftCensoredDistribution(Distribution):
                     f"{type(base_dist).__name__}.cdf() is not properly implemented."
                 ) from e
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(censored))
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape))
         self.censored = jnp.array(
             promote_shapes(censored, shape=batch_shape)[0], dtype=jnp.bool
         )
-        self._support = base_dist.support
+        self._support = self.base_dist.support
         super().__init__(batch_shape, validate_args=validate_args)
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -243,6 +249,14 @@ class RightCensoredDistribution(Distribution):
             >>> loglik = surv_dist.log_prob(jnp.array([5., 8., 10.]))
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("censored", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"censored": constraints.boolean}
     pytree_data_fields = ("base_dist", "censored", "_support")
 
@@ -272,18 +286,16 @@ class RightCensoredDistribution(Distribution):
                     f"{type(base_dist).__name__}.cdf() is not properly implemented."
                 ) from e
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(censored))
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape))
         self.censored = jnp.array(
             promote_shapes(censored, shape=batch_shape)[0], dtype=jnp.bool
         )
-        self._support = base_dist.support
+        self._support = self.base_dist.support
         super().__init__(batch_shape, validate_args=validate_args)
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -406,6 +418,14 @@ class IntervalCensoredDistribution(Distribution):
             >>> loglik = surv_dist.log_prob(values)
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("left_censored", 0), ("right_censored", 0))
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {
         "left_censored": constraints.boolean,
         "right_censored": constraints.boolean,
@@ -433,21 +453,19 @@ class IntervalCensoredDistribution(Distribution):
         batch_shape = lax.broadcast_shapes(
             base_dist.batch_shape, jnp.shape(left_censored), jnp.shape(right_censored)
         )
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape))
         self.left_censored = jnp.array(
             promote_shapes(left_censored, shape=batch_shape)[0], dtype=jnp.bool
         )
         self.right_censored = jnp.array(
             promote_shapes(right_censored, shape=batch_shape)[0], dtype=jnp.bool
         )
-        self._support = base_dist.support
+        self._support = self.base_dist.support
         super().__init__(batch_shape, event_shape=(2,), validate_args=validate_args)
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=1)
@@ -568,7 +586,11 @@ class IntervalCensoredDistribution(Distribution):
                     stacklevel=find_stack_level(),
                 )
         # for interval-censored, doubly censored and point, both bounds must be in the support of base_dist
-        mask = jnp.where(m_int | m_double | m_point, x1_mask & x2_mask, mask)
+        mask = jnp.where(
+            m_int | m_double | m_point,
+            jnp.asarray(x1_mask) & jnp.asarray(x2_mask),
+            mask,
+        )
         if not_jax_tracer(mask):
             if not np.all(mask):
                 warnings.warn(

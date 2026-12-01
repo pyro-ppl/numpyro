@@ -67,6 +67,7 @@ __all__ = [
     "Constraint",
 ]
 
+import copy
 from functools import reduce
 import math
 from typing import ClassVar, Generic, Optional, Sequence, cast
@@ -79,7 +80,7 @@ from jax.tree_util import register_pytree_node
 from jax.typing import ArrayLike
 
 from numpyro._typing import NonScalarArray, NumLike, NumLikeT
-from numpyro.distributions.util import array_equiv
+from numpyro.distributions.util import array_equiv, promote_shapes
 from numpyro.util import not_jax_tracer
 
 
@@ -93,6 +94,24 @@ class Constraint(Generic[NumLikeT]):
 
     is_discrete: bool = False
     event_dim: int = 0
+    _parameter_event_dims: ClassVar[dict[str, int]] = {}
+
+    def _with_shape(self, shape: tuple[int, ...]) -> "Constraint":
+        """Align built-in constraint parameters with a value shape.
+
+        This constructor-time operation only inserts singleton axes. Custom
+        constraints opt in by declaring their parameters' intrinsic ranks or
+        overriding this method. Singleton constraints must remain unchanged.
+        """
+        if not self._parameter_event_dims or isinstance(self, ParameterFreeConstraint):
+            return self
+        result = copy.copy(self)
+        batch_ndims = len(shape) - self.event_dim
+        for name, event_dim in self._parameter_event_dims.items():
+            value = getattr(self, name)
+            value = promote_shapes(value, shape=(1,) * (batch_ndims + event_dim))[0]
+            setattr(result, name, value)
+        return result
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -353,6 +372,8 @@ def is_dependent(constraint):
 
 
 class _GreaterThan(Constraint[NumLike]):
+    _parameter_event_dims = {"lower_bound": 0}
+
     def __init__(self, lower_bound: NumLike) -> None:
         self.lower_bound = lower_bound
 
@@ -452,13 +473,10 @@ class _IndependentConstraint(Constraint[NumLikeT]):
             raise ValueError(
                 f"Expected value.dim() >= {expected} but got {jnp.ndim(x)}"
             )
-        result = jnp.reshape(
-            result,
-            jnp.shape(result)[: jnp.ndim(result) - self.reinterpreted_batch_ndims]
-            + (-1,),
-        )
-        result = result.all(-1)
-        return result
+        # Reducing explicit axes also supports empty batch dimensions, for which
+        # reshaping to (..., -1) cannot infer the flattened event size.
+        xp = np if isinstance(result, np.ndarray) else jnp
+        return xp.all(result, axis=tuple(range(-self.reinterpreted_batch_ndims, 0)))
 
     def __repr__(self) -> str:
         return "{}({}, {})".format(
@@ -469,6 +487,13 @@ class _IndependentConstraint(Constraint[NumLikeT]):
 
     def feasible_like(self, prototype: NumLikeT) -> NumLikeT:
         return self.base_constraint.feasible_like(prototype)
+
+    def _with_shape(self, shape: tuple[int, ...]) -> Constraint:
+        if isinstance(self, ParameterFreeConstraint):
+            return self
+        result = copy.copy(self)
+        result.base_constraint = self.base_constraint._with_shape(shape)
+        return result
 
     def _bounds_within(self, other: Constraint, strict: bool = False) -> Optional[bool]:
         return self.base_constraint._bounds_within(other, strict=strict)
@@ -523,6 +548,17 @@ class _Cat(Constraint[NonScalarArray]):
         )
         self.lengths = tuple(lengths)
         self.dim = dim
+
+    def _with_shape(self, shape: tuple[int, ...]) -> Constraint:
+        result = copy.copy(self)
+        result.dim = self.dim if self.dim < 0 else self.dim - len(shape)
+        parts = []
+        for part, length in zip(self.cseq, self.lengths):
+            part_shape = list(shape)
+            part_shape[self.dim] = length
+            parts.append(part._with_shape(tuple(part_shape)))
+        result.cseq = tuple(parts)
+        return result
 
     @property
     def is_discrete(self) -> bool:
@@ -617,6 +653,8 @@ class _RealMatrix(
 
 
 class _LessThan(Constraint[NumLike]):
+    _parameter_event_dims = {"upper_bound": 0}
+
     def __init__(self, upper_bound: NumLike) -> None:
         self.upper_bound = upper_bound
 
@@ -657,6 +695,7 @@ class _LessThanEq(_LessThan):
 
 class _IntegerInterval(Constraint[NumLike]):
     is_discrete = True
+    _parameter_event_dims = {"lower_bound": 0, "upper_bound": 0}
 
     def __init__(self, lower_bound: NumLike, upper_bound: NumLike) -> None:
         self.lower_bound = lower_bound
@@ -699,6 +738,7 @@ class _IntegerInterval(Constraint[NumLike]):
 
 class _IntegerGreaterThan(Constraint[NumLike]):
     is_discrete = True
+    _parameter_event_dims = {"lower_bound": 0}
 
     def __init__(self, lower_bound: NumLike) -> None:
         self.lower_bound = lower_bound
@@ -750,12 +790,21 @@ class _IntegerNonnegative(_IntegerGreaterThan, _SingletonConstraint[NumLike]):
 
 
 class _Interval(Constraint[NumLike]):
+    _parameter_event_dims = {"lower_bound": 0, "upper_bound": 0}
+
     def __init__(self, lower_bound: NumLike, upper_bound: NumLike) -> None:
         self.lower_bound = lower_bound
         self.upper_bound = upper_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = (
+            jnp
+            if any(
+                isinstance(value, jax.Array)
+                for value in (x, self.lower_bound, self.upper_bound)
+            )
+            else np
+        )
         return xp.greater_equal(x, self.lower_bound) & xp.less_equal(
             x, self.upper_bound
         )
@@ -841,6 +890,7 @@ class _LowerCholesky(_SingletonConstraint[NonScalarArray]):
 class _Multinomial(Constraint[NonScalarArray]):
     is_discrete = True
     event_dim = 1
+    _parameter_event_dims = {"upper_bound": 0}
 
     def __init__(self, upper_bound: ArrayLike) -> None:
         self.upper_bound = upper_bound
