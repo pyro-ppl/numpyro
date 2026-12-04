@@ -26,8 +26,9 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 from multipledispatch import dispatch
+import numpy as np
 
-from jax import lax
+from jax import lax, nn
 import jax.numpy as jnp
 from jax.scipy.special import betaln, digamma, gammaln
 
@@ -51,7 +52,7 @@ from numpyro.distributions.distribution import (
     Independent,
     MaskedDistribution,
 )
-from numpyro.distributions.util import scale_and_mask, sum_rightmost
+from numpyro.distributions.util import log1mexp, scale_and_mask, sum_rightmost
 
 
 def kl_divergence(p, q):
@@ -264,18 +265,50 @@ def kl_divergence(p, q):
     return t1 + t2 + t3 - (jnp.euler_gamma + 1)
 
 
+# Tanh-sinh quadrature on (0, 1): u = sigmoid(pi * sinh(t)) on a uniform grid of t.
+# The weights decay double exponentially, so endpoint singularities of the
+# integrand that are integrable (such as log u) are handled accurately.
+_TANH_SINH_STEP = 1.0 / 12.0
+_TANH_SINH_T = np.arange(-3.25, 3.25 + _TANH_SINH_STEP / 2, _TANH_SINH_STEP)
+
+
+def _kumaraswamy_mean_log1m(a, b):
+    """Return E[log(1 - X)] for X ~ Kumaraswamy(a, b).
+
+    With the inverse CDF X = (1 - U^(1/b))^(1/a) and U ~ Uniform(0, 1), the
+    expectation is the integral of log(1 - (1 - u^(1/b))^(1/a)) over (0, 1),
+    which is computed in log space with tanh-sinh quadrature.
+    """
+    a = jnp.expand_dims(a, -1)
+    b = jnp.expand_dims(b, -1)
+    t = jnp.asarray(_TANH_SINH_T, dtype=jnp.result_type(a, b, float))
+    s = jnp.pi * jnp.sinh(t)
+    log_u = nn.log_sigmoid(s)
+    weight = _TANH_SINH_STEP * jnp.pi * jnp.cosh(t) * nn.sigmoid(s) * nn.sigmoid(-s)
+    log_v = log_u / b  # log u^(1/b)
+    # log(1 - x) = log1mexp(log(x^a) / a) with log(x^a) = log1mexp(log_v). For
+    # v < eps, log(1 - x) = log_v - log(a) to first order. The branch is
+    # needed once exp(log_v) underflows: log1mexp(log_v) is then 0 and the
+    # outer log1mexp(0) is -inf.
+    tiny = log_v < jnp.log(jnp.finfo(log_v.dtype).eps)
+    log1m_x = jnp.where(
+        tiny, log_v - jnp.log(a), log1mexp(jnp.where(tiny, -1.0, log1mexp(log_v)) / a)
+    )
+    return jnp.sum(weight * log1m_x, axis=-1)
+
+
 @dispatch(Kumaraswamy, Beta)
 def kl_divergence(p, q):
-    # From https://arxiv.org/abs/1605.06197 Formula (12)
+    # KL = E_p[log p(X)] - E_p[log q(X)]. With Y = X^a ~ Beta(1, b):
+    #   E[log X] = (digamma(1) - digamma(b + 1)) / a and E[log(1 - X^a)] = -1 / b,
+    # see also https://arxiv.org/abs/1605.06197 Formula (12). E[log(1 - X)] has
+    # no closed form. The paper expands it in a series whose terms decay like
+    # m^-(1 + b), so a truncated series can be far off for small b; it is
+    # integrated numerically instead.
     a, b = p.concentration1, p.concentration0
     alpha, beta = q.concentration1, q.concentration0
     b_reciprocal = jnp.reciprocal(b)
-    a_b = a * b
     t1 = (alpha / a - 1) * (jnp.euler_gamma + digamma(b) + b_reciprocal)
-    t2 = jnp.log(a_b) + betaln(alpha, beta) + (b_reciprocal - 1)
-    a_ = jnp.expand_dims(a, -1)
-    b_ = jnp.expand_dims(b, -1)
-    a_b_ = jnp.expand_dims(a_b, -1)
-    m = jnp.arange(1, p.KL_KUMARASWAMY_BETA_TAYLOR_ORDER + 1)
-    t3 = (beta - 1) * b * (jnp.exp(betaln(m / a_, b_)) / (m + a_b_)).sum(-1)
+    t2 = jnp.log(a * b) + betaln(alpha, beta) + (b_reciprocal - 1)
+    t3 = -(beta - 1) * _kumaraswamy_mean_log1m(a, b)
     return t1 + t2 + t3
