@@ -52,7 +52,7 @@ from numpyro.distributions.distribution import (
     Independent,
     MaskedDistribution,
 )
-from numpyro.distributions.util import scale_and_mask, sum_rightmost
+from numpyro.distributions.util import log1mexp, scale_and_mask, sum_rightmost
 
 
 def kl_divergence(p, q):
@@ -286,20 +286,14 @@ def _kumaraswamy_mean_log1m(a, b):
     log_u = nn.log_sigmoid(s)
     weight = _TANH_SINH_STEP * jnp.pi * jnp.cosh(t) * nn.sigmoid(s) * nn.sigmoid(-s)
     log_v = log_u / b  # log u^(1/b)
-    # log(1 - v), i.e. log(x^a), computed stably for v near 0 and near 1. Each
-    # branch gets an input that is safe for it, so that the branch which is
-    # not selected cannot produce a non-finite gradient.
-    near_one = log_v > -jnp.log(2.0)
-    log_xa = jnp.where(
-        near_one,
-        jnp.log(-jnp.expm1(jnp.where(near_one, log_v, -1.0))),
-        jnp.log1p(-jnp.exp(jnp.where(near_one, -1.0, log_v))),
-    )
-    # log(1 - x) = log(-expm1(log(x^a) / a)). If v is below machine precision,
-    # 1 - x rounds to 0 although 1 - x = v / a to first order, so use that.
+    # log(1 - x) = log1mexp(log(x^a) / a) with log(x^a) = log1mexp(log_v). For
+    # v < eps, log(1 - x) = log_v - log(a) to first order. The branch is
+    # needed once exp(log_v) underflows: log1mexp(log_v) is then 0 and the
+    # outer log1mexp(0) is -inf.
     tiny = log_v < jnp.log(jnp.finfo(log_v.dtype).eps)
-    safe_log_xa = jnp.where(tiny, -1.0, log_xa)
-    log1m_x = jnp.where(tiny, log_v - jnp.log(a), jnp.log(-jnp.expm1(safe_log_xa / a)))
+    log1m_x = jnp.where(
+        tiny, log_v - jnp.log(a), log1mexp(jnp.where(tiny, -1.0, log1mexp(log_v)) / a)
+    )
     return jnp.sum(weight * log1m_x, axis=-1)
 
 
