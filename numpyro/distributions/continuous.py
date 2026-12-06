@@ -1813,9 +1813,11 @@ class InverseGamma(TransformedDistribution):
 
         For :math:`\alpha \le 1` the mean is infinite (returned as ``inf``).
         """
-        # mean is inf for alpha <= 1
-        a = self.rate / (self.concentration - 1)
-        return jnp.where(self.concentration <= 1, jnp.inf, a)
+        # mean is inf for alpha <= 1; asarray so that Python scalars divide
+        # to inf rather than raising ZeroDivisionError
+        concentration = jnp.asarray(self.concentration)
+        a = self.rate / (concentration - 1)
+        return jnp.where(concentration <= 1, jnp.inf, a)
 
     @property
     def variance(self) -> Array:
@@ -1830,8 +1832,9 @@ class InverseGamma(TransformedDistribution):
         ``inf``).
         """
         # var is inf for alpha <= 2
-        a = (self.rate / (self.concentration - 1)) ** 2 / (self.concentration - 2)
-        return jnp.where(self.concentration <= 2, jnp.inf, a)
+        concentration = jnp.asarray(self.concentration)
+        a = (self.rate / (concentration - 1)) ** 2 / (concentration - 2)
+        return jnp.where(concentration <= 2, jnp.inf, a)
 
     def entropy(self) -> Array:
         r"""Differential entropy of the Inverse-Gamma distribution:

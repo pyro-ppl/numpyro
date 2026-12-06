@@ -2995,6 +2995,24 @@ def test_mean_var(jax_dist, sp_dist, params):
 
 
 @pytest.mark.parametrize(
+    "jax_dist, params, moment",
+    [
+        (dist.InverseGamma, (1.0, 2.0), "mean"),
+        (dist.InverseGamma, (1.0, 2.0), "variance"),
+        (dist.InverseGamma, (2.0, 2.0), "variance"),
+        (dist.BetaNegativeBinomial, (2.0, 1.0, 10), "mean"),
+    ],
+)
+def test_infinite_moment_python_scalar_params(jax_dist, params, moment):
+    # At the boundary where the moment is infinite, Python scalar parameters
+    # used to raise ZeroDivisionError instead of returning inf.
+    actual = getattr(jax_dist(*params), moment)
+    expected = getattr(jax_dist(*map(jnp.asarray, params)), moment)
+    assert jnp.isposinf(actual)
+    assert_allclose(actual, expected)
+
+
+@pytest.mark.parametrize(
     "jax_dist, sp_dist, params", CONTINUOUS + DISCRETE + DIRECTIONAL
 )
 @pytest.mark.parametrize("prepend_shape", [(), (2,), (2, 3)])

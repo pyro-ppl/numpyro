@@ -287,9 +287,10 @@ class BetaNegativeBinomial(Distribution):
 
         otherwise, the its undefined.
         """
+        concentration0 = jnp.asarray(self.concentration0)
         return jnp.where(
-            self.concentration0 > 1,
-            self.n * self.concentration1 / (self.concentration0 - 1),
+            concentration0 > 1,
+            self.n * self.concentration1 / (concentration0 - 1),
             jnp.inf,
         )
 
