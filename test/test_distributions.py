@@ -2148,6 +2148,35 @@ def test_half_cauchy_icdf_bounds():
     assert_array_equal(dist.HalfCauchy(2.0).icdf(np.array([0.0, 1.0])), [0.0, np.inf])
 
 
+@pytest.mark.parametrize(
+    "jax_dist, cdf, icdf",
+    [
+        (
+            dist.HalfNormal,
+            lambda x: scipy.special.erf(x / np.sqrt(2)),
+            lambda q: np.sqrt(2) * scipy.special.erfinv(q),
+        ),
+        (
+            dist.HalfCauchy,
+            lambda x: 2 / np.pi * np.arctan(x),
+            lambda q: np.tan(np.pi * q / 2),
+        ),
+    ],
+)
+def test_half_cdf_icdf_near_zero(jax_dist, cdf, icdf):
+    # The cdf was 2 F(x) - 1 and the icdf F^{-1}((q + 1) / 2) for the symmetric
+    # parent F, which round to 0 near zero. scipy.stats.halfnorm.ppf has the same
+    # problem, so compare against erf/erfinv directly.
+    d = jax_dist(2.0)
+    quantiles = np.array(
+        [1e-30, 1e-10, 1e-6, 1e-3, 0.3, 0.7, 1 - 1e-3, 1 - 1e-7], dtype=np.float32
+    )
+    assert_allclose(d.icdf(quantiles), 2.0 * icdf(quantiles.astype(float)), rtol=1e-5)
+    assert_allclose(d.cdf(d.icdf(quantiles)), quantiles, rtol=1e-5)
+    values = np.array([1e-30, 1e-8, 1e-3, 0.5, 5.0], dtype=np.float32)
+    assert_allclose(d.cdf(values), cdf(values.astype(float) / 2.0), rtol=1e-5)
+
+
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
 def test_independent_shape(jax_dist, sp_dist, params):
     d = jax_dist(*params)

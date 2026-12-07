@@ -41,6 +41,8 @@ from jax.scipy.linalg import cho_solve, solve_triangular, toeplitz
 from jax.scipy.special import (
     betaln,
     digamma,
+    erf,
+    erfinv,
     expi,
     expit,
     gammainc,
@@ -1596,24 +1598,32 @@ class HalfCauchy(Distribution):
         r"""Cumulative distribution function.
 
         .. math::
-           F(x; \sigma) = 2 F_{\mathrm{Cauchy}}(x; 0, \sigma) - 1
+           F(x; \sigma) = \frac{2}{\pi} \arctan\!\left(\frac{x}{\sigma}\right)
 
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return self._cauchy.cdf(value) * 2 - 1
+        # 2 F_Cauchy(x) - 1 cancels near zero, where F_Cauchy(x) is close to 1/2.
+        return jnp.arctan(value / self.scale) * (2 / jnp.pi)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
 
         .. math::
-           F^{-1}(q; \sigma) = F_{\mathrm{Cauchy}}^{-1}\!\left(\frac{q+1}{2};
-           0, \sigma\right)
+           F^{-1}(q; \sigma) = \sigma \tan\!\left(\frac{\pi q}{2}\right)
 
         :param q: Probability value in :math:`[0,1]`.
         :type q: ArrayLike
         """
-        return self._cauchy.icdf((q + 1) / 2)
+        # (q + 1) / 2 rounds to 1/2 for small q, so use q directly. For q > 1/2, use
+        # tan(pi q / 2) = 1 / tan(pi (1 - q) / 2) to evaluate tan away from pi / 2.
+        q = jnp.asarray(q)
+        x = jnp.where(
+            q <= 0.5,
+            jnp.tan(q * (jnp.pi / 2)),
+            1 / jnp.tan((1 - q) * (jnp.pi / 2)),
+        )
+        return x * self.scale
 
     @property
     def mean(self) -> Array:
@@ -1707,25 +1717,28 @@ class HalfNormal(Distribution):
 
         .. math::
            F(x; \sigma) = 2 \Phi\!\left(\frac{x}{\sigma}\right) - 1
+           = \operatorname{erf}\!\left(\frac{x}{\sigma \sqrt{2}}\right)
 
-        where :math:`\Phi` is the standard Normal CDF. Implemented via
-        :meth:`~numpyro.distributions.continuous.Normal.cdf`.
+        where :math:`\Phi` is the standard Normal CDF.
 
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return self._normal.cdf(value) * 2 - 1
+        # 2 Phi(x) - 1 cancels near zero, where Phi(x) is close to 1/2.
+        return erf(value / (self.scale * jnp.sqrt(2)))
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
 
         .. math::
            F^{-1}(q; \sigma) = \sigma\,\Phi^{-1}\!\left(\frac{q+1}{2}\right)
+           = \sigma \sqrt{2}\,\operatorname{erf}^{-1}(q)
 
         :param q: Probability value in :math:`[0,1]`.
         :type q: ArrayLike
         """
-        return self._normal.icdf((q + 1) / 2)
+        # (q + 1) / 2 rounds to 1/2 for small q, so use erfinv on q directly.
+        return jnp.sqrt(2) * self.scale * erfinv(q)
 
     @property
     def mean(self) -> Array:
