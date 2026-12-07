@@ -2162,6 +2162,12 @@ def test_laplace_cdf_icdf_tails():
     assert_allclose(d.cdf(values), sp_dist.cdf(values), rtol=1e-5)
     assert_array_equal(d.icdf(np.array([0.0, 1.0])), [-np.inf, np.inf])
 
+    # Left truncation in the upper tail reflects the bound into the lower tail.
+    d = dist.TruncatedDistribution(dist.Laplace(0.0, 1.0), low=20.0)
+    samples = d.sample(random.key(0), (10000,))
+    assert jnp.isfinite(samples).all() and (samples >= 20.0).all()
+    assert_allclose(d.log_prob(np.array([20.0, 21.0])), [0.0, -1.0], atol=1e-5)
+
 
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
 def test_independent_shape(jax_dist, sp_dist, params):
