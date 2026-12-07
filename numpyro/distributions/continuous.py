@@ -3868,12 +3868,14 @@ class MultivariateStudentT(Distribution):
             Student's t-distribution.
         """
         n = self.scale_tril.shape[-1]
+        # gammaln(df / 2) - gammaln((df + n) / 2) = betaln(df / 2, n / 2) - gammaln(n / 2).
+        # The difference of the two large gammaln terms cancels badly for large df.
         Z = (
             tri_logabsdet(self.scale_tril)
             + 0.5 * n * jnp.log(self.df)
             + 0.5 * n * jnp.log(jnp.pi)
-            + gammaln(0.5 * self.df)
-            - gammaln(0.5 * (self.df + n))
+            + betaln(0.5 * self.df, 0.5 * n)
+            - gammaln(0.5 * n)
         )
         M = _batch_mahalanobis(self.scale_tril, value - self.loc)
         return -0.5 * (self.df + n) * jnp.log1p(M / self.df) - Z
@@ -4691,13 +4693,9 @@ class StudentT(Distribution):
         :return: Log probability density under the Student's t-distribution.
         """
         y = (value - self.loc) / self.scale
-        z = (
-            jnp.log(self.scale)
-            + 0.5 * jnp.log(self.df)
-            + 0.5 * jnp.log(jnp.pi)
-            + gammaln(0.5 * self.df)
-            - gammaln(0.5 * (self.df + 1.0))
-        )
+        # 0.5 * log(pi) + gammaln(df / 2) - gammaln((df + 1) / 2) = betaln(df / 2, 1 / 2).
+        # The difference of the two large gammaln terms cancels badly for large df.
+        z = jnp.log(self.scale) + 0.5 * jnp.log(self.df) + betaln(0.5 * self.df, 0.5)
         return -0.5 * (self.df + 1.0) * jnp.log1p(y**2.0 / self.df) - z
 
     @property

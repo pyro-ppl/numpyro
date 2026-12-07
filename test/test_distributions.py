@@ -2546,6 +2546,33 @@ def test_inverse_wishart_variance_undefined_below_threshold():
     assert jnp.isfinite(variance[2]).all()
 
 
+@pytest.mark.parametrize("df", [1e4, 1e6])
+def test_student_t_log_prob_large_df(df):
+    # The normalizer was a difference of two large, nearly equal gammaln terms,
+    # which lost most of its precision in float32 for large df.
+    value = np.array([-2.0, 0.5, 3.0])
+    d = dist.StudentT(df, 1.0, 2.0)
+    assert_allclose(d.log_prob(value), osp.t(df, 1.0, 2.0).logpdf(value), rtol=1e-5)
+
+    loc = np.array([1.0, -1.0, 0.5])
+    scale_tril = np.array([[1.0, 0.0, 0.0], [0.5, 2.0, 0.0], [-0.3, 0.2, 0.7]])
+    expected = osp.multivariate_t(loc, scale_tril @ scale_tril.T, df=df).logpdf(value)
+    d = dist.MultivariateStudentT(df, loc, scale_tril)
+    assert_allclose(d.log_prob(value), expected, rtol=1e-5)
+
+    if df == 1e4:
+        # d/d(df) log p, with y = (x - loc) / scale
+        y = (value - 1.0) / 2.0
+        expected_grad = (
+            0.5 * (scipy.special.digamma((df + 1) / 2) - scipy.special.digamma(df / 2))
+            - 0.5 / df
+            - 0.5 * np.log1p(y**2 / df)
+            + 0.5 * (df + 1) * y**2 / (df * (df + y**2))
+        )
+        grad = jax.vmap(jax.grad(lambda df, x: dist.StudentT(df, 1.0, 2.0).log_prob(x)))
+        assert_allclose(grad(jnp.full(3, df), value), expected_grad, rtol=1e-2)
+
+
 @pytest.mark.parametrize(
     "jax_dist, sp_dist, params", CONTINUOUS + DISCRETE + DIRECTIONAL
 )
