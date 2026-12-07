@@ -4790,7 +4790,10 @@ class StudentT(Distribution):
         :param q: Quantile values in :math:`[0, 1]`.
         :return: Real-valued quantiles of the Student's t-distribution at ``q``.
         """
-        beta_value = betaincinv(0.5 * self.df, 0.5, 1 - jnp.abs(1 - 2 * q))
+        # 1 - |1 - 2q| = 2 min(q, 1 - q), but 1 - 2q rounds to 1 for small q, which
+        # gives -inf. 1 - q is exact in the upper tail.
+        q = jnp.asarray(q)
+        beta_value = betaincinv(0.5 * self.df, 0.5, 2 * jnp.minimum(q, 1 - q))
         scaled_squared = self.df * (1 / beta_value - 1)
         scaled = jnp.sign(q - 0.5) * jnp.sqrt(scaled_squared)
         return scaled * self.scale + self.loc

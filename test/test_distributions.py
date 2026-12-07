@@ -2148,6 +2148,23 @@ def test_half_cauchy_icdf_bounds():
     assert_array_equal(dist.HalfCauchy(2.0).icdf(np.array([0.0, 1.0])), [0.0, np.inf])
 
 
+@pytest.mark.parametrize("df", [3.0, 30.0])
+def test_student_t_icdf_tails(df):
+    # The icdf used 1 - |1 - 2q|, which loses small q and gives -inf below about
+    # 3e-8 in float32.
+    d = dist.StudentT(df, 1.0, 2.0)
+    quantiles = np.array(
+        [1e-30, 1e-10, 1e-6, 1e-3, 0.3, 0.7, 1 - 1e-3, 1 - 1e-7], dtype=np.float32
+    )
+    assert_allclose(d.icdf(quantiles), osp.t(df, 1.0, 2.0).ppf(quantiles), rtol=1e-5)
+    assert_allclose(d.cdf(d.icdf(quantiles)), quantiles, rtol=1e-5)
+
+    # Left truncation in the upper tail samples from the reflected lower tail.
+    d = dist.TruncatedDistribution(dist.StudentT(df), low=30.0)
+    samples = d.sample(random.key(0), (10000,))
+    assert jnp.isfinite(samples).all() and (samples >= 30.0).all()
+
+
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
 def test_independent_shape(jax_dist, sp_dist, params):
     d = jax_dist(*params)
