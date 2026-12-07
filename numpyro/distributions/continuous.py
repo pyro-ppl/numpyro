@@ -2323,31 +2323,37 @@ class Laplace(Distribution):
         Letting :math:`z = (x - \mu)/b`,
 
         .. math::
-            F(x \mid \mu, b) = \frac{1}{2} - \frac{1}{2}\,
-                \operatorname{sgn}(z)\,\left(e^{-|z|} - 1\right)
-
-        The implementation uses :func:`~jax.numpy.expm1` for numerical
-        stability near :math:`z = 0`.
+            F(x \mid \mu, b) = \begin{cases}
+                \frac{1}{2} e^{z} & z < 0, \\
+                1 - \frac{1}{2} e^{-z} & z \geq 0.
+            \end{cases}
 
         :param value: Real-valued point :math:`x` at which to evaluate the CDF.
         :return: CDF values in :math:`[0, 1]`.
         """
         scaled = (value - self.loc) / self.scale
-        return 0.5 - 0.5 * jnp.sign(scaled) * jnp.expm1(-jnp.abs(scaled))
+        # Return the lower tail mass directly instead of as 1/2 minus a value close
+        # to 1/2, which cancels to 0 in the lower tail.
+        tail = 0.5 * jnp.exp(-jnp.abs(scaled))
+        return jnp.where(scaled < 0, tail, 1 - tail)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse CDF (quantile function) of the Laplace distribution:
 
         .. math::
-            F^{-1}(q \mid \mu, b) = \mu - b\,\mathrm{sgn}\left(q - \frac{1}{2}\right)\,
-                \ln\!\left(1 - 2 \left| q - \frac{1}{2} \right| \right),
-            \quad q \in [0, 1]
+            F^{-1}(q \mid \mu, b) = \begin{cases}
+                \mu + b \ln(2 q) & q < \frac{1}{2}, \\
+                \mu - b \ln\bigl(2 (1 - q)\bigr) & q \geq \frac{1}{2}.
+            \end{cases}
 
         :param q: Quantile values in :math:`[0, 1]`.
         :return: Real-valued quantiles of the Laplace distribution at ``q``.
         """
-        a = q - 0.5
-        return self.loc - self.scale * jnp.sign(a) * jnp.log1p(-2 * jnp.abs(a))
+        # Use q itself in the lower tail: q - 1/2 rounds to -1/2 for small q, which
+        # gives -inf. 1 - q is exact in the upper tail.
+        q = jnp.asarray(q)
+        x = jnp.where(q < 0.5, jnp.log(2 * q), -jnp.log(2 * (1 - q)))
+        return self.loc + self.scale * x
 
     def entropy(self) -> Array:
         r"""Differential entropy of the Laplace distribution:

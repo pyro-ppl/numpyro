@@ -2148,6 +2148,21 @@ def test_half_cauchy_icdf_bounds():
     assert_array_equal(dist.HalfCauchy(2.0).icdf(np.array([0.0, 1.0])), [0.0, np.inf])
 
 
+def test_laplace_cdf_icdf_tails():
+    # In the lower tail, the cdf was 1/2 minus a value close to 1/2, which cancels
+    # to 0, and the icdf used q - 1/2, which rounds to -1/2 and gives -inf.
+    d = dist.Laplace(1.0, 2.0)
+    sp_dist = osp.laplace(1.0, 2.0)
+    quantiles = np.array(
+        [1e-30, 1e-10, 1e-5, 0.3, 0.5, 0.7, 1 - 1e-5, 1 - 1e-7], dtype=np.float32
+    )
+    assert_allclose(d.icdf(quantiles), sp_dist.ppf(quantiles), rtol=1e-5)
+    assert_allclose(d.cdf(d.icdf(quantiles)), quantiles, rtol=1e-5)
+    values = np.array([-100.0, -30.0, -5.0, 1.0, 5.0, 30.0], dtype=np.float32)
+    assert_allclose(d.cdf(values), sp_dist.cdf(values), rtol=1e-5)
+    assert_array_equal(d.icdf(np.array([0.0, 1.0])), [-np.inf, np.inf])
+
+
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
 def test_independent_shape(jax_dist, sp_dist, params):
     d = jax_dist(*params)
