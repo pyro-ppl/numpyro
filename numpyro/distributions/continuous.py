@@ -6262,7 +6262,7 @@ class CirculantNormal(TransformedDistribution):
     :math:`\mathbf{C}` is positive definite if and only if :math:`\lambda_k > 0` for
     all :math:`k` (``positive_definite_circulant_vector`` checks that
     ``rfft(covariance_row)`` is real — the row is symmetric — and non-negative up
-    to a tolerance of ``10 * eps``). The moments are
+    to a tolerance of ``10 * eps * sum(abs(covariance_row))``). The moments are
     :math:`\mathbb{E}[\mathbf{X}] = \boldsymbol\mu` and
     :math:`\operatorname{Cov}[\mathbf{X}] = \mathbf{C}` (``covariance_matrix``) with
     marginal :math:`\operatorname{Var}[X_j] = c_0`

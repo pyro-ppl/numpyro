@@ -913,9 +913,11 @@ class _PositiveDefiniteCirculantVector(_SingletonConstraint[NonScalarArray]):
 
     def __call__(self, x: NonScalarArray) -> ArrayLike:
         xp = np if isinstance(x, (np.ndarray, np.generic)) else jnp
-        tol = 10 * xp.finfo(x.dtype).eps
+        # the rounding error of each Fourier coefficient is bounded by a small
+        # multiple of eps * sum(|x|), so the tolerance scales with the row
+        tol = 10 * xp.finfo(x.dtype).eps * xp.abs(x).sum(axis=-1, keepdims=True)
         rfft = xp.fft.rfft(x)
-        return (xp.abs(rfft.imag) < tol) & (rfft.real > -tol)
+        return ((xp.abs(rfft.imag) < tol) & (rfft.real > -tol)).all(axis=-1)
 
     def feasible_like(self, prototype: NonScalarArray) -> NonScalarArray:
         return jnp.zeros_like(prototype).at[..., 0].set(1.0)

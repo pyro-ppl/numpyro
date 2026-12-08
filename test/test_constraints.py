@@ -4,12 +4,14 @@
 from collections import namedtuple
 
 import numpy as np
+from numpy.testing import assert_allclose
 import pytest
 
 import jax
 from jax import jit, vmap
 import jax.numpy as jnp
 
+import numpyro.distributions as dist
 from numpyro.distributions import constraints
 
 SINGLETON_CONSTRAINTS = {
@@ -263,3 +265,26 @@ def test_bounds_within_traced_bounds():
 
     with pytest.raises(RuntimeError, match="inside jitted code"):
         bounds_within_strict(1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 100.0, 1e4])
+def test_positive_definite_circulant_vector(scale):
+    # squared exponential kernel with a nugget on a periodic grid of 64 points
+    n = 64
+    lag = np.minimum(np.arange(n), n - np.arange(n))
+    row = np.exp(-0.5 * (lag / 5.0) ** 2)
+    row[0] += 0.1
+    row = jnp.asarray(scale * row, dtype=jnp.float32)
+    constraint = constraints.positive_definite_circulant_vector
+
+    # one result per row, whatever the scale of the covariance
+    assert constraint(row).shape == ()
+    assert constraint(row)
+    assert constraint(np.asarray(row))
+    # an asymmetric row and a row with negative eigenvalues are rejected
+    batch = jnp.stack([row, jnp.roll(row, 1), row.at[0].set(-scale)])
+    assert constraint(batch).tolist() == [True, False, False]
+    assert constraint(np.asarray(batch)).tolist() == [True, False, False]
+
+    d = dist.CirculantNormal(jnp.zeros(n), covariance_row=row, validate_args=True)
+    assert_allclose(d.variance, row[0], rtol=1e-6)
