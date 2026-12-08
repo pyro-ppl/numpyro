@@ -14,7 +14,7 @@ from jax import Array, lax
 import jax.numpy as jnp
 import jax.random as random
 from jax.scipy import special
-from jax.scipy.special import erf, i0e, i1e, logsumexp
+from jax.scipy.special import i0e, i1e, logsumexp, ndtr
 from jax.typing import ArrayLike
 
 from numpyro.distributions import constraints
@@ -732,6 +732,9 @@ class ProjectedNormal(Distribution):
 
         M_2(t) = t\, \phi(t) + (1 + t^2)\, \Phi(t).
 
+    The terms of these forms cancel for :math:`t < -3`, where :meth:`log_prob`
+    evaluates :math:`M_k(t)` with a continued fraction instead.
+
     For :math:`\boldsymbol{\mu} \ne 0`, the intrinsic (Fréchet) mean direction
     and mode are both :math:`\boldsymbol{\mu} / \lVert \boldsymbol{\mu} \rVert`.
     For :math:`\boldsymbol{\mu} = 0`, the distribution is uniform on the sphere
@@ -845,10 +848,7 @@ def _projected_normal_log_prob_2(concentration, value):
     # This is the log of a definite integral, computed by mathematica:
     # Integrate[x/(E^((x-t)^2/2) Sqrt[2 Pi]), {x, 0, Infinity}]
     # = (t + Sqrt[2/Pi]/E^(t^2/2) + t Erf[t/Sqrt[2]])/2
-    para_part = jnp.log(
-        (jnp.exp((-0.5) * t2) * ((2 / math.pi) ** 0.5) + t * (1 + erf(t * 0.5**0.5)))
-        / 2
-    )
+    para_part = _log_projected_normal_moment(t, 1)
 
     return para_part + perp_part
 
@@ -868,9 +868,45 @@ def _projected_normal_log_prob_3(concentration, value):
     # This is the log of a definite integral, computed by mathematica:
     # Integrate[x^2/(E^((x-t)^2/2) Sqrt[2 Pi]), {x, 0, Infinity}]
     # = t/(E^(t^2/2) Sqrt[2 Pi]) + ((1 + t^2) (1 + Erf[t/Sqrt[2]]))/2
-    para_part = jnp.log(
-        t * jnp.exp((-0.5) * t2) / (2 * math.pi) ** 0.5
-        + (1 + t2) * (1 + erf(t * 0.5**0.5)) / 2
-    )
+    para_part = _log_projected_normal_moment(t, 2)
 
     return para_part + perp_part
+
+
+def _log_projected_normal_moment(t: Array, order: int) -> Array:
+    r"""Evaluate :math:`\log M_k(t) = \log \int_0^\infty r^k \phi(r - t)\, dr` for
+    ``order`` :math:`k \in \{1, 2\}`.
+
+    For :math:`t \ge -3`, this uses the closed forms given in :class:`ProjectedNormal`.
+    For :math:`a = -t > 3`, their two terms cancel almost exactly (and underflow for
+    large :math:`a`), so they are rewritten with Laplace's continued fraction for the
+    Mills ratio, :math:`\Phi(-a) / \phi(a) = 1 / (a + 1 / (a + 2 / (a + 3 / \dots)))`:
+
+    .. math::
+
+        M_1(t) = \frac{\phi(a)}{a^2 + a g + 1}, \quad
+        M_2(t) = \frac{g\, \phi(a)}{a^2 + a g + 1}, \quad
+        g = \cfrac{2}{a + \cfrac{3}{a + \cfrac{4}{a + \dots}}},
+
+    which only add positive terms. Truncated after 50 terms, the continued fraction
+    is accurate to double precision for :math:`a \ge 3`.
+    """
+    use_cf = t < -3.0
+    # clamp the input of each branch to the region where it is used, so that the
+    # branch that is not selected cannot produce nan gradients
+    t_direct = jnp.where(use_cf, -3.0, t)
+    pdf = jnp.exp(-0.5 * t_direct**2) / math.sqrt(2 * math.pi)
+    cdf = ndtr(t_direct)
+    if order == 1:
+        direct = pdf + t_direct * cdf
+    else:
+        direct = t_direct * pdf + (1 + t_direct**2) * cdf
+
+    a = jnp.where(use_cf, -t, 3.0)
+    g = jnp.zeros_like(a)
+    for m in range(50, 1, -1):
+        g = m / (a + g)
+    log_cf = -0.5 * a**2 - 0.5 * math.log(2 * math.pi) - jnp.log(a * (a + g) + 1)
+    if order == 2:
+        log_cf = log_cf + jnp.log(g)
+    return jnp.where(use_cf, log_cf, jnp.log(direct))

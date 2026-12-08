@@ -4977,6 +4977,40 @@ def test_sine_bivariate_von_mises_norm(conc):
     assert jnp.allclose(integral_torus, 1.0, rtol=1e-2)
 
 
+@pytest.mark.parametrize("norm", [1.0, 4.0, 10.0, 30.0])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_projected_normal_log_prob_quadrature(dim, norm):
+    # directions from the mode to the antipode of the concentration
+    concentration = np.zeros(dim)
+    concentration[0] = norm
+    angles = np.linspace(0, np.pi, 7)
+    value = np.zeros((len(angles), dim))
+    value[:, 0], value[:, 1] = np.cos(angles), np.sin(angles)
+
+    # integrate the normal density along the ray through each direction; the
+    # integrand is scaled by exp(-max(t, 0) ** 2 / 2) to stay in range
+    expected = []
+    for t in value @ concentration:
+        shift = max(t, 0.0) ** 2 / 2
+        integral = osp_integrate.quad(
+            lambda r: r ** (dim - 1) * np.exp(-(r**2) / 2 + r * t - shift),
+            0,
+            np.inf,
+            epsabs=0,
+            epsrel=1e-10,
+        )[0]
+        expected.append(
+            np.log(integral) + shift - norm**2 / 2 - dim / 2 * np.log(2 * np.pi)
+        )
+
+    d = dist.ProjectedNormal(concentration)
+    assert_allclose(d.log_prob(value), expected, rtol=1e-5)
+    grads = vmap(grad(lambda c, v: dist.ProjectedNormal(c).log_prob(v)), (None, 0))(
+        jnp.asarray(concentration), jnp.asarray(value)
+    )
+    assert jnp.isfinite(grads).all()
+
+
 def test_gaussian_random_walk_state_space_equivalence():
     # Gaussian random walks are state space models with one state and unit transition
     # matrix. Here, we verify we get the expected results.
