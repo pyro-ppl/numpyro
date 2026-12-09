@@ -1114,6 +1114,21 @@ class DiscreteUniform(Distribution):
         batch_shape = lax.broadcast_shapes(jnp.shape(low), jnp.shape(high))
         super().__init__(batch_shape, validate_args=validate_args)
 
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        # ``low``/``high`` carry dependent constraints, so the ordering
+        # between them is not checked by the generic validation above.
+        with jax.ensure_compile_time_eval():
+            is_valid = self.low <= self.high
+            if not_jax_tracer(is_valid):
+                if not np.all(is_valid):
+                    raise ValueError(
+                        "DiscreteUniform distribution got invalid low/high "
+                        "parameters: expected low <= high."
+                    )
+            elif strict:
+                raise RuntimeError("Cannot validate arguments inside jitted code.")
+
     @constraints.dependent_property(is_discrete=True, event_dim=0)
     def support(self) -> constraints.Constraint:
         r"""The support of the discrete uniform distribution is the set of integers

@@ -92,7 +92,7 @@ from numpyro.distributions.util import (
     validate_sample,
     vec_to_tril_matrix,
 )
-from numpyro.util import is_prng_key
+from numpyro.util import is_prng_key, not_jax_tracer
 
 if TYPE_CHECKING:
     import scipy.sparse
@@ -2932,11 +2932,25 @@ class LogUniform(TransformedDistribution):
         :param high: Upper bound :math:`b > a` of the support.
         :param validate_args: If True, enforce domain constraints during initialization.
         """
-        base_dist = Uniform(jnp.log(low), jnp.log(high))
+        # Ordering of the bounds is validated by LogUniform itself below.
+        base_dist = Uniform(jnp.log(low), jnp.log(high), validate_args=False)
         self.low, self.high = promote_shapes(low, high)
         super(LogUniform, self).__init__(
             base_dist, ExpTransform(), validate_args=validate_args
         )
+
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        with jax.ensure_compile_time_eval():
+            is_valid = self.low < self.high
+            if not_jax_tracer(is_valid):
+                if not np.all(is_valid):
+                    raise ValueError(
+                        "LogUniform distribution got invalid low/high "
+                        "parameters: expected low < high."
+                    )
+            elif strict:
+                raise RuntimeError("Cannot validate arguments inside jitted code.")
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> constraints.Constraint:
@@ -4857,6 +4871,21 @@ class Uniform(Distribution):
         self.low, self.high = promote_shapes(low, high)
         batch_shape = lax.broadcast_shapes(jnp.shape(low), jnp.shape(high))
         super().__init__(batch_shape, validate_args=validate_args)
+
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        # ``low``/``high`` carry dependent constraints, so the ordering
+        # between them is not checked by the generic validation above.
+        with jax.ensure_compile_time_eval():
+            is_valid = self.low < self.high
+            if not_jax_tracer(is_valid):
+                if not np.all(is_valid):
+                    raise ValueError(
+                        "Uniform distribution got invalid low/high parameters: "
+                        "expected low < high."
+                    )
+            elif strict:
+                raise RuntimeError("Cannot validate arguments inside jitted code.")
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> constraints.Constraint:

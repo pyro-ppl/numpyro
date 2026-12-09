@@ -3146,6 +3146,35 @@ def test_distribution_constraints(jax_dist, sp_dist, params, prepend_shape):
         jax.jit(log_prob_fn)()
 
 
+@pytest.mark.parametrize(
+    "dist_cls,args",
+    [
+        (dist.Uniform, (2.0, 1.0)),
+        (dist.Uniform, (1.0, 1.0)),
+        (dist.LogUniform, (3.0, 0.5)),
+        (dist.LogUniform, (2.0, 2.0)),
+        (dist.DiscreteUniform, (5, 2)),
+    ],
+)
+def test_uniform_family_invalid_bounds(dist_cls, args):
+    # low/high carry dependent constraints, but their ordering must still be
+    # validated: reversed bounds otherwise sample outside the support and
+    # give -inf/nan log densities instead of an error.
+    with pytest.raises(ValueError, match="invalid low/high"):
+        dist_cls(*args, validate_args=True)
+    # ... and must not raise when validation is off.
+    assert dist_cls(*args, validate_args=False)
+
+
+def test_uniform_family_valid_bounds():
+    assert dist.Uniform(0.0, 1.0, validate_args=True)
+    assert dist.LogUniform(0.5, 3.0, validate_args=True)
+    # low == high is a valid degenerate DiscreteUniform.
+    assert dist.DiscreteUniform(2, 2, validate_args=True)
+    with pytest.raises(ValueError, match="invalid low/high"):
+        dist.Uniform(jnp.array([0.0, 2.0]), jnp.array([1.0, 1.0]), validate_args=True)
+
+
 def test_omnistaging_invalid_param():
     def f(x):
         return dist.LogNormal(x, -np.ones(2), validate_args=True).log_prob(0)
