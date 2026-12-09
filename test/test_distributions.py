@@ -6328,6 +6328,7 @@ def test_right_truncated_gamma_log_prob(concentration, rate, high):
 
 
 @pytest.mark.parametrize("concentration, rate, low, high", _TRUNCATED_GAMMA_CASES)
+@pytest.mark.filterwarnings("ignore::scipy.integrate.IntegrationWarning")
 def test_truncated_gamma_normalized(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     integral, _ = osp_integrate.quad(
@@ -6371,6 +6372,7 @@ def test_truncated_gamma_sample(concentration, rate, low, high):
 
 
 @pytest.mark.parametrize("concentration, rate, low, high", _TRUNCATED_GAMMA_CASES)
+@pytest.mark.filterwarnings("ignore::scipy.integrate.IntegrationWarning")
 def test_truncated_gamma_moments(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     pdf = lambda x: float(jnp.exp(d.log_prob(jnp.array(x))))  # noqa: E731
