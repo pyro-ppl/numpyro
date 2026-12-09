@@ -31,7 +31,7 @@ from numpyro.distributions.util import (
     promote_shapes,
     validate_sample,
 )
-from numpyro.util import is_prng_key
+from numpyro.util import is_prng_key, not_jax_tracer
 
 
 def _at_bound(
@@ -46,6 +46,27 @@ def _at_bound(
     """
     unbounded = jnp.isinf(bound)
     return jnp.where(unbounded, limit, fn(jnp.where(unbounded, inside, bound)))
+
+
+def _validate_bounds_ordering(name, low, high, strict):
+    """Check ``low < high`` for a two-sided truncation interval.
+
+    ``low``/``high`` carry dependent constraints (or, for
+    ``DoublyTruncatedPowerLaw``, one-sided ones), so their ordering is not
+    checked by the generic argument validation. Follows the omnistaging
+    pattern of ``Distribution.validate_args``: concrete bounds are checked
+    even inside ``jit``, traced bounds are skipped unless ``strict``.
+    """
+    with jax.ensure_compile_time_eval():
+        is_valid = low < high
+        if not_jax_tracer(is_valid):
+            if not bool(jnp.all(is_valid)):
+                raise ValueError(
+                    f"{name} distribution got invalid low/high parameters: "
+                    "expected low < high."
+                )
+        elif strict:
+            raise RuntimeError("Cannot validate arguments inside jitted code.")
 
 
 class LeftTruncatedDistribution(Distribution):
@@ -379,6 +400,12 @@ class TwoSidedTruncatedDistribution(Distribution):
         (self.high,) = promote_shapes(high, shape=batch_shape)
         self._support = constraints.interval(cast(NumLike, low), cast(NumLike, high))
         super().__init__(batch_shape, validate_args=validate_args)
+
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        _validate_bounds_ordering(
+            "TwoSidedTruncatedDistribution", self.low, self.high, strict
+        )
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> Constraint:
@@ -1188,6 +1215,10 @@ class TwoSidedTruncatedGamma(Distribution):
         self._support = constraints.interval(cast(NumLike, low), cast(NumLike, high))
         super().__init__(batch_shape, validate_args=validate_args)
 
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        _validate_bounds_ordering("TwoSidedTruncatedGamma", self.low, self.high, strict)
+
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> Constraint:
         return self._support
@@ -1565,6 +1596,12 @@ class DoublyTruncatedPowerLaw(Distribution):
         )
         super(DoublyTruncatedPowerLaw, self).__init__(
             batch_shape=batch_shape, validate_args=validate_args
+        )
+
+    def validate_args(self, strict: bool = True) -> None:
+        super().validate_args(strict=strict)
+        _validate_bounds_ordering(
+            "DoublyTruncatedPowerLaw", self.low, self.high, strict
         )
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)

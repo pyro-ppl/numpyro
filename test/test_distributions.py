@@ -3146,6 +3146,39 @@ def test_distribution_constraints(jax_dist, sp_dist, params, prepend_shape):
         jax.jit(log_prob_fn)()
 
 
+@pytest.mark.parametrize(
+    "make_dist",
+    [
+        lambda validate_args: dist.TwoSidedTruncatedDistribution(
+            dist.Normal(0.0, 1.0), low=2.0, high=1.0, validate_args=validate_args
+        ),
+        lambda validate_args: dist.TruncatedNormal(
+            0.0, 1.0, low=1.0, high=1.0, validate_args=validate_args
+        ),
+        lambda validate_args: dist.TwoSidedTruncatedGamma(
+            dist.Gamma(2.0, 1.0), low=2.0, high=1.0, validate_args=validate_args
+        ),
+        lambda validate_args: dist.DoublyTruncatedPowerLaw(
+            2.0, low=3.0, high=1.0, validate_args=validate_args
+        ),
+    ],
+)
+def test_truncated_invalid_bounds(make_dist):
+    # Reversed/equal truncation bounds otherwise sample outside the support
+    # and give -inf/inf log densities instead of an error.
+    with pytest.raises(ValueError, match="invalid low/high"):
+        make_dist(True)
+    assert make_dist(False)
+
+
+def test_truncated_valid_bounds():
+    assert dist.TruncatedNormal(0.0, 1.0, low=-1.0, high=1.0, validate_args=True)
+    assert dist.TwoSidedTruncatedGamma(
+        dist.Gamma(2.0, 1.0), low=0.5, high=2.0, validate_args=True
+    )
+    assert dist.DoublyTruncatedPowerLaw(2.0, low=1.0, high=3.0, validate_args=True)
+
+
 def test_omnistaging_invalid_param():
     def f(x):
         return dist.LogNormal(x, -np.ones(2), validate_args=True).log_prob(0)
