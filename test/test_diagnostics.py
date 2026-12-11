@@ -135,23 +135,28 @@ def test_effective_sample_size():
 
 
 @pytest.mark.parametrize(
-    "phi, expected",
+    "phi, num_draws, expected",
     [
-        # antithetic chains: n_eff is capped at N log10(N) as in Stan
-        (-0.9, 14408.2400),
-        (-0.6, 14408.2400),
-        (0.0, 3950.4254),
-        (0.5, 1355.3093),
-        (0.9, 254.9285),
+        # antithetic chains: n_eff is capped at N log10(N)
+        (-0.9, 1000, 14408.2400),
+        (-0.6, 1000, 14408.2400),
+        (0.0, 1000, 3950.4254),
+        (0.5, 1000, 1355.3093),
+        (0.9, 1000, 254.9285),
+        # short chains: truncation of the autocorrelation sequence
+        (0.9, 5, 10.0),
+        (0.9, 8, 5.297869),
+        (0.9, 9, 5.375526),
+        (0.9, 20, 2.773699),
+        (0.9, 21, 2.867742),
     ],
 )
-def test_effective_sample_size_ar1(phi, expected):
-    # reference values from Stan's algorithm, as in `posterior::ess_basic`
-    # and `arviz_stats.ess(method="identity")`
-    noise = np.random.RandomState(0).randn(4, 1000)
-    x = np.zeros((4, 1000))
+def test_effective_sample_size_ar1(phi, num_draws, expected):
+    # reference values from posterior::ess_basic(x, split = FALSE) in R
+    noise = np.random.RandomState(0).randn(4, num_draws)
+    x = np.zeros((4, num_draws))
     x[:, 0] = noise[:, 0] / np.sqrt(1 - phi**2)
-    for t in range(1, 1000):
+    for t in range(1, num_draws):
         x[:, t] = phi * x[:, t - 1] + noise[:, t]
     n_eff = effective_sample_size(x)
     assert n_eff > 0
