@@ -131,7 +131,31 @@ def test_split_gelman_rubin_agree_with_gelman_rubin():
 
 def test_effective_sample_size():
     x = np.arange(1000.0).reshape(100, 10)
-    assert_allclose(effective_sample_size(x, bias=False), 52.64, atol=0.01)
+    assert_allclose(effective_sample_size(x, bias=False), 83.34, atol=0.01)
+
+
+@pytest.mark.parametrize(
+    "phi, expected",
+    [
+        # antithetic chains: n_eff is capped at N log10(N) as in Stan
+        (-0.9, 14408.2400),
+        (-0.6, 14408.2400),
+        (0.0, 3950.4254),
+        (0.5, 1355.3093),
+        (0.9, 254.9285),
+    ],
+)
+def test_effective_sample_size_ar1(phi, expected):
+    # reference values from Stan's algorithm, as in `posterior::ess_basic`
+    # and `arviz_stats.ess(method="identity")`
+    noise = np.random.RandomState(0).randn(4, 1000)
+    x = np.zeros((4, 1000))
+    x[:, 0] = noise[:, 0] / np.sqrt(1 - phi**2)
+    for t in range(1, 1000):
+        x[:, t] = phi * x[:, t - 1] + noise[:, t]
+    n_eff = effective_sample_size(x)
+    assert n_eff > 0
+    assert_allclose(n_eff, expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("num_draws", [500, 501])
