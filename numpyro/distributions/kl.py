@@ -29,7 +29,7 @@ from multipledispatch import dispatch
 
 from jax import lax
 import jax.numpy as jnp
-from jax.scipy.special import betaln, digamma, gammaln
+from jax.scipy.special import betaln, digamma, gammaln, rel_entr
 
 from numpyro.distributions.continuous import (
     Beta,
@@ -220,10 +220,7 @@ def kl_divergence(p, q):
 
 @dispatch(CategoricalProbs, CategoricalProbs)
 def kl_divergence(p, q):
-    t = p.probs * (p.logits - q.logits)
-    t = jnp.where(q.probs == 0, jnp.inf, t)
-    t = jnp.where(p.probs == 0, 0.0, t)
-    return t.sum(-1)
+    return rel_entr(p.probs, q.probs).sum(-1)
 
 
 @dispatch(Dirichlet, Dirichlet)
