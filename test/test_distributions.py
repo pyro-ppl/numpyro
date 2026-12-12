@@ -1932,6 +1932,40 @@ def test_entropy_categorical_zero_probability(make_dist):
     )
 
 
+@pytest.mark.parametrize(
+    "make_dist, sp_entropy",
+    [
+        (
+            lambda loc: dist.Laplace(loc, 2.0),
+            osp.laplace(scale=2.0).entropy(),
+        ),
+        (
+            lambda loc: dist.MultivariateNormal(
+                jnp.stack([loc, loc], axis=-1), jnp.array([[2.0, 0.5], [0.5, 1.0]])
+            ),
+            osp.multivariate_normal(cov=[[2.0, 0.5], [0.5, 1.0]]).entropy(),
+        ),
+    ],
+    ids=["Laplace", "MultivariateNormal"],
+)
+def test_entropy_batched_loc(make_dist, sp_entropy):
+    # The entropy does not depend on the location, but it must still have the
+    # full batch shape, otherwise ``to_event`` sums too few terms.
+    d = make_dist(jnp.arange(3.0))
+    assert d.batch_shape == (3,)
+    assert d.entropy().shape == (3,)
+    assert_allclose(d.entropy(), np.full(3, sp_entropy), rtol=1e-6)
+    assert_allclose(d.to_event(1).entropy(), 3 * sp_entropy, rtol=1e-6)
+
+
+def test_soft_laplace_moments_batch_shape():
+    d = dist.SoftLaplace(jnp.arange(3.0), 2.0)
+    assert d.variance.shape == (3,)
+    assert_allclose(d.variance, np.full(3, (np.pi / 2 * 2.0) ** 2), rtol=1e-6)
+    d = dist.SoftLaplace(0.0, jnp.ones(3))
+    assert d.mean.shape == (3,)
+
+
 @pytest.mark.parametrize("alpha", [-1.0, -1.5, 0.0])
 @pytest.mark.parametrize("jit", [False, True])
 @pytest.mark.parametrize("batched_high", [False, True])
