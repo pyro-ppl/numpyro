@@ -79,7 +79,7 @@ def init_to_mean(site=None):
             value = 1.0 * site["fn"].mean
             sample_shape = site["kwargs"].get("sample_shape")
             # the mean may omit batch axes of parameters it does not depend on
-            value = jnp.broadcast_to(value, site["fn"].shape(sample_shape))
+            value = jnp.broadcast_to(value, site["fn"].shape(sample_shape or ()))
             # Heavy-tailed priors such as Cauchy have a nan or infinite mean.
             if not not_jax_tracer(value) or not jnp.isfinite(value).all():
                 median = init_to_median(site)
