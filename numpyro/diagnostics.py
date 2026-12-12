@@ -189,6 +189,13 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
        Charles J. Geyer
     2. *Stan Reference Manual version 2.18*,
        Stan Development Team
+    3. *Rank-normalization, folding, and localization: An improved R-hat for
+       assessing convergence of MCMC*, Aki Vehtari, Andrew Gelman, Daniel
+       Simpson, Bob Carpenter, Paul-Christian Bürkner (2021), arXiv:1903.08008
+
+    As in Stan, the effective sample size is capped at :math:`N \\log_{10} N`,
+    where :math:`N` is the total number of draws [3], and it is ``nan`` if all
+    draws are equal or any draw is not finite.
 
     :param numpy.ndarray x: the input array.
     :param bias: whether to use a biased estimator of the autocovariance.
@@ -209,19 +216,29 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
     rho_k[0] = 1.0
 
     # initial positive sequence (formula 1.18 in [1]) applied for autocorrelation
-    Rho_k = rho_k[:-1:2, ...] + rho_k[1::2, ...]
+    # as in Stan, the last pair ends at lag N - 3 (N even) or N - 4 (N odd)
+    num_pairs = max((rho_k.shape[0] - 2) // 2, 1)
+    rho_even = rho_k[: 2 * num_pairs : 2]
+    Rho_k = rho_even + rho_k[1 : 2 * num_pairs : 2]
+    is_positive = Rho_k > 0
+    last = np.where(is_positive.all(axis=0), num_pairs - 1, is_positive.argmin(axis=0))
 
-    # initial monotone (decreasing) sequence
-    Rho_init = Rho_k[:1]
-    Rho_k = np.concatenate(
-        [
-            Rho_init,
-            np.minimum.accumulate(np.clip(Rho_k[1:, ...], 0, None), axis=0),
-        ],
-        axis=0,
-    )
+    # initial monotone (decreasing) sequence, summed up to the first non-positive pair
+    Rho_monotone = np.minimum.accumulate(Rho_k, axis=0)
+    index = np.arange(num_pairs).reshape((-1,) + (1,) * last.ndim)
+    Rho_sum = np.where(index < last, Rho_monotone, 0.0).sum(axis=0)
 
-    tau = -1.0 + 2.0 * Rho_k.sum(axis=0)
+    # Geyer's truncated estimator, improved as in Stan for antithetic chains
+    rho_even_last = np.take_along_axis(rho_even, last[None], axis=0)[0]
+    Rho_last = np.take_along_axis(Rho_k, last[None], axis=0)[0]
+    tau = -1.0 + 2.0 * Rho_sum
+    tau = tau + np.where((rho_even_last > 0) | (Rho_last >= 0), rho_even_last, 0.0)
+    # as in Stan, tau = 2 if the first pair is not positive or N < 6
+    tau = np.where(last == 0, 2.0, tau)
+    # as in Stan, n_eff is undefined if all draws are equal or a draw is not finite
+    tau = np.where(var_estimator > 0, tau, np.nan)
+    # as in Stan, cap n_eff at N log10(N) so that tau stays positive
+    tau = np.maximum(tau, 1.0 / np.log10(np.prod(x.shape[:2])))
     n_eff = np.prod(x.shape[:2]) / tau
     return n_eff
 

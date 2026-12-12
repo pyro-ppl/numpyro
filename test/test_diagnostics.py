@@ -131,7 +131,35 @@ def test_split_gelman_rubin_agree_with_gelman_rubin():
 
 def test_effective_sample_size():
     x = np.arange(1000.0).reshape(100, 10)
-    assert_allclose(effective_sample_size(x, bias=False), 52.64, atol=0.01)
+    assert_allclose(effective_sample_size(x, bias=False), 83.34, atol=0.01)
+
+
+@pytest.mark.parametrize(
+    "phi, num_draws, expected",
+    [
+        # antithetic chains: n_eff is capped at N log10(N)
+        (-0.9, 1000, 14408.2400),
+        (-0.6, 1000, 14408.2400),
+        (0.0, 1000, 3950.4254),
+        (0.5, 1000, 1355.3093),
+        (0.9, 1000, 254.9285),
+        # short chains: truncation of the autocorrelation sequence
+        (0.9, 5, 10.0),
+        (0.9, 8, 5.297869),
+        (0.9, 9, 5.375526),
+        (0.9, 20, 2.773699),
+        (0.9, 21, 2.867742),
+    ],
+)
+def test_effective_sample_size_ar1(phi, num_draws, expected):
+    # reference values from posterior::ess_basic(x, split = FALSE) in R
+    noise = np.random.RandomState(0).randn(4, num_draws)
+    x = np.zeros((4, num_draws))
+    x[:, 0] = noise[:, 0] / np.sqrt(1 - phi**2)
+    for t in range(1, num_draws):
+        x[:, t] = phi * x[:, t - 1] + noise[:, t]
+    n_eff = effective_sample_size(x)
+    assert_allclose(n_eff, expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("num_draws", [500, 501])
@@ -147,6 +175,7 @@ def test_summary_median_propagates_nan():
     stats = summary({"x": x})["x"]
     assert np.isnan(stats["median"][1])
     assert not np.isnan(stats["median"][[0, 2]]).any()
+    assert np.isnan(stats["n_eff"][1])
 
 
 @pytest.mark.parametrize("prob_true", [0.3, 0.8])
