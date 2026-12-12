@@ -159,7 +159,6 @@ def test_effective_sample_size_ar1(phi, num_draws, expected):
     for t in range(1, num_draws):
         x[:, t] = phi * x[:, t - 1] + noise[:, t]
     n_eff = effective_sample_size(x)
-    assert n_eff > 0
     assert_allclose(n_eff, expected, rtol=1e-6)
 
 
@@ -176,6 +175,7 @@ def test_summary_median_propagates_nan():
     stats = summary({"x": x})["x"]
     assert np.isnan(stats["median"][1])
     assert not np.isnan(stats["median"][[0, 2]]).any()
+    assert np.isnan(stats["n_eff"][1])
 
 
 @pytest.mark.parametrize("prob_true", [0.3, 0.8])

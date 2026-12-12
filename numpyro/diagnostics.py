@@ -189,6 +189,13 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
        Charles J. Geyer
     2. *Stan Reference Manual version 2.18*,
        Stan Development Team
+    3. *Rank-normalization, folding, and localization: An improved R-hat for
+       assessing convergence of MCMC*, Aki Vehtari, Andrew Gelman, Daniel
+       Simpson, Bob Carpenter, Paul-Christian Bürkner (2021), arXiv:1903.08008
+
+    As in Stan, the effective sample size is capped at :math:`N \\log_{10} N`,
+    where :math:`N` is the total number of draws [3], and it is ``nan`` if all
+    draws are equal or any draw is not finite.
 
     :param numpy.ndarray x: the input array.
     :param bias: whether to use a biased estimator of the autocovariance.
@@ -228,6 +235,8 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
     tau = tau + np.where((rho_even_last > 0) | (Rho_last >= 0), rho_even_last, 0.0)
     # as in Stan, tau = 2 if the first pair is not positive or N < 6
     tau = np.where(last == 0, 2.0, tau)
+    # as in Stan, n_eff is undefined if all draws are equal or a draw is not finite
+    tau = np.where(var_estimator > 0, tau, np.nan)
     # as in Stan, cap n_eff at N log10(N) so that tau stays positive
     tau = np.maximum(tau, 1.0 / np.log10(np.prod(x.shape[:2])))
     n_eff = np.prod(x.shape[:2]) / tau
