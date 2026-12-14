@@ -474,13 +474,13 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
 
     def sample_kernel(hmc_state, model_args=(), model_kwargs=None):
         """
-        Given an existing :data:`~numpyro.infer.mcmc.HMCState`, run HMC with fixed (possibly adapted)
-        step size and return a new :data:`~numpyro.infer.mcmc.HMCState`.
+        Given an existing :data:`~numpyro.infer.hmc.HMCState`, run HMC with fixed (possibly adapted)
+        step size and return a new :data:`~numpyro.infer.hmc.HMCState`.
 
         :param hmc_state: Current sample (and associated state).
         :param tuple model_args: Model arguments if `potential_fn_gen` is specified.
         :param dict model_kwargs: Model keyword arguments if `potential_fn_gen` is specified.
-        :return: new proposed :data:`~numpyro.infer.mcmc.HMCState` from simulating
+        :return: new proposed :data:`~numpyro.infer.hmc.HMCState` from simulating
             Hamiltonian dynamics given existing state.
 
         """
