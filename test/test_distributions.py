@@ -4538,6 +4538,25 @@ def test_kl_univariate(shape, p_dist, q_dist):
     assert_allclose(actual, expected, rtol=0.05)
 
 
+@pytest.mark.parametrize("q", [[0.5, 0.5, 0.0], [0.25, 0.25, 0.5]])
+def test_kl_categorical_masked_logit_grad(q):
+    def loss(x):
+        probs = jax.nn.softmax(jnp.array([x, 0.0, -jnp.inf]))
+        return kl_divergence(dist.Categorical(probs), dist.Categorical(jnp.array(q)))
+
+    x = math.log(3.0)
+    value, derivative = jax.value_and_grad(loss)(x)
+    assert_allclose(value, osp.entropy([0.75, 0.25, 0.0], q), rtol=1e-6)
+    # The masked logit never contributes. Since q[0] == q[1], dKL/dx = x p0 p1.
+    assert_allclose(derivative, x * 0.75 * 0.25, rtol=1e-6)
+
+
+def test_kl_categorical_support_mismatch():
+    p = dist.Categorical(jnp.array([[1.0, 0.0], [0.5, 0.5]]))
+    q = dist.Categorical(jnp.array([1.0, 0.0]))
+    assert_array_equal(kl_divergence(p, q), [0.0, jnp.inf])
+
+
 @pytest.mark.parametrize("shape", [(3, 2, 10), (3, 2, 11), (10,), (11,)], ids=str)
 def test_kl_circulant_normal_consistency(shape: tuple) -> None:
     key1, key2, key3, key4 = random.split(random.key(9), 4)
