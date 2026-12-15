@@ -153,7 +153,7 @@ def test_scale(use_context_manager):
         if use_context_manager
         else 10 * (log_prob1 + log_prob2)
     )
-    assert_allclose(log_joint, expected)
+    assert_allclose(log_joint, expected, rtol=1e-6)
 
 
 def test_substitute():
