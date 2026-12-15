@@ -304,6 +304,25 @@ def test_barker_current_potential():
     assert_allclose(jax.grad(shifted)(point)["x"], -8.0)
 
 
+def test_barker_nan_proposal_does_not_break_adaptation():
+    # Far in the left tail the potential is finite but its gradient is NaN, so
+    # the acceptance probability of such a proposal is NaN. It must count as a
+    # rejection; otherwise the NaN reaches the step size adaptation and the
+    # chain stays at one value.
+    def model():
+        p = numpyro.sample("p", dist.Beta(2.0, 3.0))
+        numpyro.sample("y", dist.Binomial(20, p), obs=7)
+
+    mcmc = MCMC(BarkerMH(model), num_warmup=2000, num_samples=2000, progress_bar=False)
+    mcmc.run(random.key(0), extra_fields=("accept_prob",))
+    assert not jnp.isnan(mcmc.get_extra_fields()["accept_prob"]).any()
+    assert jnp.isfinite(mcmc.last_state.adapt_state.step_size)
+    # The posterior is Beta(9, 16).
+    samples = mcmc.get_samples()["p"]
+    assert_allclose(jnp.mean(samples), 9 / 25, atol=0.03)
+    assert_allclose(jnp.std(samples), (9 * 16 / (25**2 * 26)) ** 0.5, rtol=0.25)
+
+
 @pytest.mark.parametrize("kernel_cls", [HMC, NUTS, SA, BarkerMH, AIES, ESS])
 def test_beta_bernoulli_x64(kernel_cls):
     if kernel_cls is SA and "CI" in os.environ and "JAX_ENABLE_X64" in os.environ:
