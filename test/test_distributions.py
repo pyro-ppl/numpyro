@@ -6331,7 +6331,11 @@ def test_right_truncated_gamma_log_prob(concentration, rate, high):
 def test_truncated_gamma_normalized(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     integral, _ = osp_integrate.quad(
-        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))), low, high, limit=200
+        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))),
+        low,
+        high,
+        limit=200,
+        epsrel=1e-6,
     )
     assert_allclose(integral, 1.0, atol=1e-5)
 
@@ -6374,8 +6378,12 @@ def test_truncated_gamma_sample(concentration, rate, low, high):
 def test_truncated_gamma_moments(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     pdf = lambda x: float(jnp.exp(d.log_prob(jnp.array(x))))  # noqa: E731
-    mean, _ = osp_integrate.quad(lambda x: x * pdf(x), low, high, limit=200)
-    second, _ = osp_integrate.quad(lambda x: x * x * pdf(x), low, high, limit=200)
+    mean, _ = osp_integrate.quad(
+        lambda x: x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
+    second, _ = osp_integrate.quad(
+        lambda x: x * x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
     assert_allclose(d.mean, mean, rtol=1e-4)
     assert_allclose(d.variance, second - mean**2, rtol=1e-3)
 
