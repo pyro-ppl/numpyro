@@ -141,6 +141,17 @@ def test_summary_median_matches_numpy(num_draws):
     assert_allclose(stats["median"], np.median(x.reshape(-1, 3), axis=0))
 
 
+@pytest.mark.parametrize("dtype, offset", [(np.uint8, 200), (np.int32, 2**30)])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_summary_integer_median_does_not_overflow(dtype, offset, weighted):
+    x = np.arange(6, dtype=dtype)[None, :] + offset
+    counts = np.array([[1, 1, 1, 4, 1, 1]])
+    log_weights = np.log(counts) if weighted else None
+    expected = np.repeat(x, counts.ravel()) if weighted else x
+    stats = summary({"x": x}, log_weights=log_weights)["x"]
+    assert stats["median"] == np.median(expected)
+
+
 def test_summary_median_propagates_nan():
     x = np.random.RandomState(0).randn(2, 100, 3)
     x[0, 5, 1] = np.nan

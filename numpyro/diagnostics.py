@@ -319,7 +319,8 @@ def _weighted_stats(
     lo = np.minimum((cum_w >= 0.5 - tol).argmax(axis=0), n - 1)
     hi = np.minimum((cum_w > 0.5 + tol).argmax(axis=0), n - 1)
     cols = np.arange(sorted_x.shape[1])
-    median = ((sorted_x[lo, cols] + sorted_x[hi, cols]) / 2).astype(dtype)
+    # Let mean promote integer draws before adding the two middle values.
+    median = np.mean(sorted_x[[lo, hi], cols], axis=0).astype(dtype)
 
     hpd = np.empty((2, sorted_x.shape[1]), dtype=sorted_x.dtype)
     for k in cols:
@@ -426,7 +427,7 @@ def summary(
         # sort once and reuse the result for both the median and the hpdi
         sorted_flat = np.sort(value_flat, axis=0)
         n = sorted_flat.shape[0]
-        median = (sorted_flat[(n - 1) // 2] + sorted_flat[n // 2]) / 2
+        median = np.mean(sorted_flat[(n - 1) // 2 : n // 2 + 1], axis=0)
         # like np.median, return nan wherever any draw is nan (sorting puts
         # nans last, so it suffices to check the last draw)
         median = np.where(np.isnan(sorted_flat[-1]), median.dtype.type(np.nan), median)
