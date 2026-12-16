@@ -285,8 +285,10 @@ You can also install NumPyro from source:
 git clone https://github.com/pyro-ppl/numpyro.git
 cd numpyro
 # install jax/jaxlib first for CUDA support
-pip install -e '.[dev]'  # contains additional dependencies for NumPyro development
+pip install -e .
 ```
+
+For development and testing dependencies, see the [contributor setup instructions](https://github.com/pyro-ppl/numpyro/blob/master/CONTRIBUTING.md#setup).
 
 You can also install NumPyro with conda:
 
