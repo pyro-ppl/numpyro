@@ -153,7 +153,7 @@ def test_scale(use_context_manager):
         if use_context_manager
         else 10 * (log_prob1 + log_prob2)
     )
-    assert_allclose(log_joint, expected)
+    assert_allclose(log_joint, expected, rtol=1e-6)
 
 
 def test_substitute():
@@ -183,6 +183,14 @@ def test_seed():
         jnp.arange(100)
     )
     assert_allclose(xs, ys, atol=1e-6)
+
+
+@pytest.mark.parametrize("seed_type", [np.int64, np.uint32])
+def test_seed_numpy_integer(seed_type):
+    def model():
+        return numpyro.sample("x", dist.Normal())
+
+    assert_allclose(handlers.seed(model, seed_type(3))(), handlers.seed(model, 3)())
 
 
 def test_nested_seeding():

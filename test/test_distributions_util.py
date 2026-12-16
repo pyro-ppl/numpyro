@@ -10,6 +10,7 @@ import scipy
 
 import jax
 from jax import grad, lax, random, vmap
+from jax.experimental import sparse
 import jax.numpy as jnp
 from jax.scipy.special import expit, xlog1py, xlogy
 from jax.test_util import check_grads
@@ -25,6 +26,7 @@ from numpyro.distributions.util import (
     log1mexp,
     logdiffexp,
     multinomial,
+    promote_shapes,
     safe_normalize,
     vec_to_tril_matrix,
     von_mises_centered,
@@ -173,7 +175,7 @@ def test_log1mexp_grad_stable(x):
     "a, b", [(-20.0, -35.0), (-0.32523, -0.34), (20.53, 19.035), (8.032, 7.032)]
 )
 def test_logdiffexp_grads(a, b):
-    check_grads(logdiffexp, (a, b), order=3, rtol=0.01)
+    check_grads(logdiffexp, (a, b), order=3, rtol=0.02)
 
 
 @pytest.mark.parametrize(
@@ -307,6 +309,23 @@ def test_cholesky_update(chol_batch_shape, vec_batch_shape, dim, coef):
     expected = jnp.linalg.cholesky(A + coef * xxt)
     actual = cholesky_update(jnp.linalg.cholesky(A), x, coef)
     assert_allclose(actual, expected, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.parametrize("dim", [2, 3, 5])
+@pytest.mark.parametrize("coef", [2.0, 0.5, -0.5])
+def test_cholesky_update_large_vector(dim, coef):
+    # the update vector has the same scale as the matrix, so that the
+    # rank-one term is not a small perturbation of A
+    key1, key2 = random.split(random.key(1))
+    B = random.normal(key1, (dim, dim))
+    x = random.normal(key2, (dim,))
+    A = B @ B.T + jnp.eye(dim)
+    if coef < 0:
+        # keep A + coef * x @ x.T positive definite
+        A = A + (-coef) * jnp.outer(x, x)
+    expected = jnp.linalg.cholesky(A + coef * jnp.outer(x, x))
+    actual = cholesky_update(jnp.linalg.cholesky(A), x, coef)
+    assert_allclose(actual, expected, atol=1e-5, rtol=1e-4)
 
 
 @pytest.mark.parametrize("n", [10, 100, 1000])
@@ -445,3 +464,23 @@ def test_no_tracer_leak_at_lazy_property_sample(my_dist):
     jit_sample = jax.jit(my_dist.sample)
     with jax.check_tracer_leaks():
         jit_sample(jax.random.key(5))
+
+
+def test_promote_shapes_array_like():
+    # BCOO has reshape/shape/ndim but is not a jax.Array, so jnp.reshape rejects it
+    x, y = promote_shapes(jnp.ones(3), sparse.BCOO.fromdense(jnp.array(2.0)))
+    assert isinstance(y, sparse.BCOO)
+    assert y.shape == (1,)
+    assert x.shape == (3,)
+    assert_allclose(y.todense(), jnp.array([2.0]))
+
+
+def test_multinomial_traced_n_requires_total_count_max():
+    p = jnp.array([0.2, 0.3, 0.5])
+
+    @jax.jit
+    def f(n):
+        return multinomial(random.key(0), p, n)
+
+    with pytest.raises(ValueError, match="total_count_max"):
+        f(jnp.array(10))

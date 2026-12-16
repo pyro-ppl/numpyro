@@ -16,7 +16,7 @@
 
 [![Build Status](https://github.com/pyro-ppl/numpyro/workflows/CI/badge.svg)](https://github.com/pyro-ppl/numpyro/actions)
 [![Coverage Status](https://coveralls.io/repos/github/pyro-ppl/numpyro/badge.svg?branch=master&kill_cache=1)](https://coveralls.io/github/pyro-ppl/numpyro?branch=master)
-[![Documentation Status](https://readthedocs.org/projects/numpyro/badge/?version=latest)](https://numpyro.readthedocs.io/en/latest/?badge=latest)
+[![Documentation Status](https://img.shields.io/readthedocs/numpyro/latest)](https://numpyro.readthedocs.io/en/latest/?badge=latest)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/9769/badge)](https://www.bestpractices.dev/projects/9769)
 [![Latest Version](https://badge.fury.io/py/numpyro.svg)](https://pypi.python.org/pypi/numpyro)
 
@@ -285,8 +285,10 @@ You can also install NumPyro from source:
 git clone https://github.com/pyro-ppl/numpyro.git
 cd numpyro
 # install jax/jaxlib first for CUDA support
-pip install -e '.[dev]'  # contains additional dependencies for NumPyro development
+pip install -e .
 ```
+
+For development and testing dependencies, see the [contributor setup instructions](https://github.com/pyro-ppl/numpyro/blob/master/CONTRIBUTING.md#setup).
 
 You can also install NumPyro with conda:
 

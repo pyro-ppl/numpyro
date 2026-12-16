@@ -13,7 +13,6 @@ import numpy as np
 
 import jax
 from jax import Array, jit, lax, random, vmap
-from jax.core import Tracer
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
 from jax.scipy.special import digamma
@@ -298,7 +297,7 @@ def _multinomial(key, p, n, n_max, shape=()):
 
 def multinomial(key, p, n, shape=(), total_count_max=None):
     if total_count_max is None:
-        if isinstance(n, Tracer):
+        if not not_jax_tracer(n):
             raise ValueError(
                 "Please specify total_count_max in Multinomial distribution."
             )
@@ -350,8 +349,25 @@ def binary_cross_entropy_with_logits(x, y):
 def _reshape(x, shape):
     if isinstance(x, (int, float, np.ndarray, np.generic)):
         return np.reshape(x, shape)
-    else:
-        return jnp.reshape(x, shape)
+    # JAX arrays, and array-like pytrees that define their own reshape
+    if hasattr(x, "reshape"):
+        return x.reshape(shape)
+    return jnp.reshape(x, shape)
+
+
+def promote_to_inexact(value: ArrayLike) -> ArrayLike:
+    """Promote integer and boolean parameters, preserving inexact inputs."""
+    if isinstance(value, int):
+        return float(value)
+    with jax.ensure_compile_time_eval():
+        if isinstance(value, (list, tuple)):
+            value = jnp.asarray(value)
+        if jnp.issubdtype(jnp.result_type(value), jnp.inexact):
+            return value
+        dtype = jnp.result_type(value, float)
+        if isinstance(value, (np.ndarray, np.generic)):
+            return np.asarray(value, dtype=dtype)
+        return jnp.asarray(value).astype(dtype)
 
 
 def promote_shapes(*args, shape=(), return_shapes: bool = False):
@@ -434,7 +450,7 @@ def cholesky_update(L, x, coef=1):
         wj = w[..., j]
         gamma = b * Dj + coef * jnp.square(wj)
         Dj_new = gamma / b
-        b = gamma / Dj_new
+        b = gamma / Dj
 
         # update vectors w and L_j
         w = w - wj[..., None] * L_j

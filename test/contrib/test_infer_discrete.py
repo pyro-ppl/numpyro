@@ -484,7 +484,9 @@ def test_parent_dependent_enumerated_support(temperature, batch_size):
             parent = numpyro.sample("parent", dist.Bernoulli(0.5))
             low = 3 * parent
             if batch_size is not None:
-                low = jnp.broadcast_to(low, jnp.broadcast_shapes(low.shape, (batch_size,)))
+                low = jnp.broadcast_to(
+                    low, jnp.broadcast_shapes(low.shape, (batch_size,))
+                )
             child = numpyro.sample("child", TwoPointUniform(low, low + 1))
             numpyro.sample("obs", dist.Normal(child, 0.5), obs=4.0)
             return parent, child
