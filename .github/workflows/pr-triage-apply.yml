@@ -1,0 +1,65 @@
+# Copyright Contributors to the Pyro project.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Requests reviewers and adds the "awaiting review" label to a newly opened
+# pull request, on behalf of pr-triage.yml.
+#
+# It holds a write token, so it must never execute anything out of the pull
+# request: it checks out nothing, and it identifies the pull request only from
+# the workflow_run payload, which GitHub fills in.
+#
+# NOTE: workflow_run only ever runs the copy of this file on the default
+# branch. Until it is merged to master it will not trigger at all, no matter
+# what is on the feature branch.
+name: PR Triage Apply
+
+on:
+  workflow_run:
+    workflows: [PR Triage]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  triage:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request reviews and add labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            // A fork's pull_request run does not list its PR in
+            // run.pull_requests, so look it up by head branch and commit.
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo,
+              state: "open",
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+              per_page: 100,
+            });
+            const pr = pulls.find((p) => p.head.sha === run.head_sha);
+            if (!pr) {
+              core.info(
+                `No open PR from ${run.head_repository.full_name}:${run.head_branch} ` +
+                `at ${run.head_sha}; nothing to triage.`);
+              return;
+            }
+
+            const reviewers = ["fehiepsi", "juanitorduz", "Qazalbash"]
+              .filter((reviewer) => reviewer !== pr.user.login);
+            if (reviewers.length > 0) {
+              await github.rest.pulls.requestReviewers({
+                ...context.repo,
+                pull_number: pr.number,
+                reviewers,
+              });
+            }
+
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: pr.number,
+              labels: ["awaiting review"],
+            });
