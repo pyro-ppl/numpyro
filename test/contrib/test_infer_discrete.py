@@ -469,3 +469,40 @@ def test_distribution_masked(temperature):
             log_prob_sum(conditioned_traces[1]) > log_prob_sum(conditioned_traces[0])
         ).astype(float)
     assert_allclose(actual_z_mean, expected_z_mean, atol=1e-2)
+
+
+@pytest.mark.parametrize("temperature", [0, 1])
+@pytest.mark.parametrize("batch_size", [None, 3])
+def test_parent_dependent_enumerated_support(temperature, batch_size):
+    class TwoPointUniform(dist.DiscreteUniform):
+        def enumerate_support(self, expand=True):
+            return jnp.arange(2).reshape((2,) + (1,) * len(self.batch_shape)) + self.low
+
+    @config_enumerate
+    def model():
+        def sample_pair():
+            parent = numpyro.sample("parent", dist.Bernoulli(0.5))
+            low = 3 * parent
+            if batch_size is not None:
+                low = jnp.broadcast_to(low, jnp.broadcast_shapes(low.shape, (batch_size,)))
+            child = numpyro.sample("child", TwoPointUniform(low, low + 1))
+            numpyro.sample("obs", dist.Normal(child, 0.5), obs=4.0)
+            return parent, child
+
+        if batch_size is None:
+            return sample_pair()
+        with numpyro.plate("batch", batch_size):
+            return sample_pair()
+
+    parent, child = infer_discrete(
+        model,
+        first_available_dim=-1 if batch_size is None else -2,
+        temperature=temperature,
+        rng_key=random.key(3),
+    )()
+    expected_shape = () if batch_size is None else (batch_size,)
+    assert parent.shape == child.shape == expected_shape
+    assert jnp.all((child == 3 * parent) | (child == 3 * parent + 1))
+    if temperature == 0:
+        assert_allclose(parent, jnp.ones(expected_shape))
+        assert_allclose(child, jnp.full(expected_shape, 4))
