@@ -2198,8 +2198,17 @@ class Kumaraswamy(Distribution):
         finfo = jnp.finfo(jnp.result_type(float))
         normalize_term = jnp.log(self.concentration0) + jnp.log(self.concentration1)
         value_con1 = jnp.clip(value**self.concentration1, None, 1 - finfo.eps)
+        # Double-where trick (as in Beta.log_prob) to avoid a 0/0 NaN gradient of
+        # xlogy at x=0; the boundary value itself is exact via stop_gradient.
+        is_zero = value == 0.0
+        safe_value = jnp.where(is_zero, 1.0, value)
+        log_value_term = jnp.where(
+            is_zero,
+            jax.lax.stop_gradient(xlogy(self.concentration1 - 1, value)),
+            xlogy(self.concentration1 - 1, safe_value),
+        )
         return (
-            xlogy(self.concentration1 - 1, value)
+            log_value_term
             + xlog1py(self.concentration0 - 1, -value_con1)
             + normalize_term
         )

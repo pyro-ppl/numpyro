@@ -6041,6 +6041,18 @@ def test_beta_gradient_edge_cases_all_params(concentration1, concentration0, val
     )
 
 
+@pytest.mark.parametrize("concentration0", [2.0, 8.0])
+def test_kumaraswamy_gradient_at_zero(concentration0):
+    """Test that the gradient of Kumaraswamy(1, b).log_prob at x=0 is not NaN."""
+
+    def log_prob_fn(x):
+        return dist.Kumaraswamy(1.0, concentration0).log_prob(x)
+
+    grad = jax.grad(log_prob_fn)(0.0)
+    assert_allclose(grad, -(concentration0 - 1.0), rtol=1e-6)
+    assert_allclose(log_prob_fn(0.0), np.log(concentration0), rtol=1e-6)
+
+
 def test_uniform_log_prob_outside_support():
     from numpyro.distributions.distribution import enable_validation
 
