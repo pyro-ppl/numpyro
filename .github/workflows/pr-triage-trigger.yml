@@ -20,7 +20,6 @@ jobs:
   signal:
     runs-on: ubuntu-latest
     steps:
+      # Nothing to do: finishing successfully is the signal.
       - name: Hand off to PR Triage
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: echo "PR ${PR_NUMBER} opened; triage runs in PR Triage."
+        run: "true"

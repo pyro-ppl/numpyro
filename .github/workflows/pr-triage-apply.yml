@@ -33,18 +33,21 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             // A fork's pull_request run does not list its PR in
-            // run.pull_requests, so look it up by head branch and commit.
-            const pulls = await github.paginate(github.rest.pulls.list, {
+            // run.pull_requests, so look it up by head owner and branch.
+            const { data: pulls } = await github.rest.pulls.list({
               ...context.repo,
               state: "open",
               head: `${run.head_repository.owner.login}:${run.head_branch}`,
-              per_page: 100,
             });
-            const pr = pulls.find((p) => p.head.sha === run.head_sha);
+            // Prefer the PR at the commit the run saw, but fall back to any
+            // open PR from that branch: a first-time contributor's run waits
+            // for approval, and they may have pushed again in the meantime.
+            // A label and review requests are still right for the new head.
+            const pr = pulls.find((p) => p.head.sha === run.head_sha) ?? pulls[0];
             if (!pr) {
               core.info(
-                `No open PR from ${run.head_repository.full_name}:${run.head_branch} ` +
-                `at ${run.head_sha}; nothing to triage.`);
+                `No open PR from ${run.head_repository.full_name}:${run.head_branch}; ` +
+                `nothing to triage.`);
               return;
             }
 
