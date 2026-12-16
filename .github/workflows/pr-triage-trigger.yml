@@ -1,0 +1,26 @@
+# Copyright Contributors to the Pyro project.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Signals that a pull request was opened, so that pr-triage.yml can
+# request reviewers and add labels.
+#
+# GitHub blocks pull_request_target on public repositories by default, and a
+# fork's pull_request run only gets a read-only token. So this run does nothing
+# itself: it holds no token, checks out nothing, and runs no code from the pull
+# request. The privileged work happens in the workflow_run that follows it.
+name: PR Triage Trigger
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hand off to PR Triage
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "PR ${PR_NUMBER} opened; triage runs in PR Triage."
