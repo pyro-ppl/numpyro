@@ -4525,10 +4525,7 @@ def test_kl_univariate(shape, p_dist, q_dist):
                 params[k] = np.exp(np.random.normal(size=shape))
             else:
                 raise ValueError(f"Missing pattern for param {k}.")
-        d = dist_class(**params)
-        if dist_class is dist.Kumaraswamy:
-            d.KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 1000
-        return d
+        return dist_class(**params)
 
     p = make_dist(p_dist)
     q = make_dist(q_dist)
@@ -4536,6 +4533,54 @@ def test_kl_univariate(shape, p_dist, q_dist):
     x = p.sample(random.key(0), (10000,)).copy()
     expected = jnp.mean((p.log_prob(x) - q.log_prob(x)), 0)
     assert_allclose(actual, expected, rtol=0.05)
+
+
+@pytest.mark.parametrize("q", [[0.5, 0.5, 0.0], [0.25, 0.25, 0.5]])
+def test_kl_categorical_masked_logit_grad(q):
+    def loss(x):
+        probs = jax.nn.softmax(jnp.array([x, 0.0, -jnp.inf]))
+        return kl_divergence(dist.Categorical(probs), dist.Categorical(jnp.array(q)))
+
+    x = math.log(3.0)
+    value, derivative = jax.value_and_grad(loss)(x)
+    assert_allclose(value, osp.entropy([0.75, 0.25, 0.0], q), rtol=1e-6)
+    # The masked logit never contributes. Since q[0] == q[1], dKL/dx = x p0 p1.
+    assert_allclose(derivative, x * 0.75 * 0.25, rtol=1e-6)
+
+
+def test_kl_categorical_support_mismatch():
+    p = dist.Categorical(jnp.array([[1.0, 0.0], [0.5, 0.5]]))
+    q = dist.Categorical(jnp.array([1.0, 0.0]))
+    assert_array_equal(kl_divergence(p, q), [0.0, jnp.inf])
+
+
+def test_kl_kumaraswamy_beta_reference_values():
+    # Reference values from adaptive quadrature in 50-digit arithmetic (mpmath).
+    # Kumaraswamy(1, 1) is Uniform(0, 1). A small concentration0 makes the
+    # series expansion of E[log(1 - X)] converge slowly, so a truncated series
+    # underestimates these by 7-70%.
+    params = np.array(
+        [
+            [1.0, 1.0, 2.0, 5.0],
+            [1.5, 0.9, 1.3, 2.2],
+            [0.5, 0.5, 2.0, 2.0],
+            [5.0, 0.2, 1.0, 1.5],
+            [10.0, 10.0, 3.0, 3.0],
+        ]
+    )
+    expected = np.array(
+        [1.5988026183, 0.7534339436, 1.1701621257, 6.6196577039, 1.1635868586]
+    )
+    a, b, alpha, beta = params.T
+
+    def kl(a, b, alpha, beta):
+        return kl_divergence(dist.Kumaraswamy(a, b), dist.Beta(alpha, beta))
+
+    assert_allclose(kl(a, b, alpha, beta), expected, rtol=1e-5)
+    grads = jax.grad(lambda *args: kl(*args).sum(), argnums=(0, 1, 2, 3))(
+        a, b, alpha, beta
+    )
+    assert all(np.all(np.isfinite(g)) for g in grads)
 
 
 @pytest.mark.parametrize("shape", [(3, 2, 10), (3, 2, 11), (10,), (11,)], ids=str)
@@ -6035,6 +6080,15 @@ def test_uniform_log_prob_outside_support():
         d.log_prob(-0.5)
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
+def test_sparse_poisson_log_prob_at_max_count(dtype):
+    counts = jnp.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
+    rate = jnp.array([[100.0], [200.0]])
+    actual = dist.Poisson(rate, is_sparse=True).log_prob(counts)
+    expected = dist.Poisson(rate).log_prob(counts)
+    assert_allclose(actual, expected, rtol=1e-5)
+
+
 @pytest.mark.parametrize("rate", [0, 1, 2, 5, 10, 1e-6, 1e2])
 @pytest.mark.parametrize("value", [0, 1, 2, 5, 10])
 def test_poisson_dtype_consistency(rate, value):
@@ -6331,7 +6385,11 @@ def test_right_truncated_gamma_log_prob(concentration, rate, high):
 def test_truncated_gamma_normalized(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     integral, _ = osp_integrate.quad(
-        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))), low, high, limit=200
+        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))),
+        low,
+        high,
+        limit=200,
+        epsrel=1e-6,
     )
     assert_allclose(integral, 1.0, atol=1e-5)
 
@@ -6374,8 +6432,12 @@ def test_truncated_gamma_sample(concentration, rate, low, high):
 def test_truncated_gamma_moments(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     pdf = lambda x: float(jnp.exp(d.log_prob(jnp.array(x))))  # noqa: E731
-    mean, _ = osp_integrate.quad(lambda x: x * pdf(x), low, high, limit=200)
-    second, _ = osp_integrate.quad(lambda x: x * x * pdf(x), low, high, limit=200)
+    mean, _ = osp_integrate.quad(
+        lambda x: x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
+    second, _ = osp_integrate.quad(
+        lambda x: x * x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
     assert_allclose(d.mean, mean, rtol=1e-4)
     assert_allclose(d.variance, second - mean**2, rtol=1e-3)
 

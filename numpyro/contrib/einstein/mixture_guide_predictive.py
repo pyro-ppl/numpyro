@@ -17,7 +17,7 @@ from numpyro.util import find_stack_level
 
 class MixtureGuidePredictive:
     """(EXPERIMENTAL INTERFACE) This class constructs the predictive distribution for
-    :class:`numpyro.contrib.einstein.steinvi.SteinVi`.
+    :class:`numpyro.contrib.einstein.steinvi.SteinVI`.
 
     .. Note:: For single mixture component use numpyro.infer.Predictive.
 
