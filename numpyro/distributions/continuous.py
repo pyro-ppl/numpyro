@@ -4084,7 +4084,7 @@ class LowRankMultivariateNormal(Distribution):
 
     @property
     def mean(self) -> Array:
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape + self.event_shape)
 
     @lazy_property
     def variance(self) -> Array:
