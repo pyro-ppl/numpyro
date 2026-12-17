@@ -85,7 +85,7 @@ def test_optim_multi_params(optim_class, args, kwargs, uses_value_arg):
 
 
 # note: this is somewhat of a bruteforce test. testing directly from
-# _NumpyroOptim would probably be better
+# _NumPyroOptim would probably be better
 @pytest.mark.parametrize(
     "optim_class, args, kwargs, uses_value_arg",
     [
