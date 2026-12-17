@@ -118,7 +118,7 @@ class SVI(object):
     :param model: Python callable with Pyro primitives for the model.
     :param guide: Python callable with Pyro primitives for the guide
         (recognition network).
-    :param optim: An instance of :class:`~numpyro.optim._NumpyroOptim`, a
+    :param optim: An instance of :class:`~numpyro.optim._NumPyroOptim`, a
         ``jax.example_libraries.optimizers.Optimizer`` or an Optax
         ``GradientTransformation``. If you pass an Optax optimizer it will
         automatically be wrapped using :func:`numpyro.optim.optax_to_numpyro`.
