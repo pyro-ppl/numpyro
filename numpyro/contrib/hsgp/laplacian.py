@@ -214,7 +214,7 @@ def _convert_ell(ell: float | int | list[float | int] | ArrayLike, dim: int) -> 
             )
         ell_ = jnp.array(ell)[..., None]  # dim x 1 array
     elif jnp.ndim(ell) == 0:  # Python, NumPy or JAX scalar
-        ell_ = jnp.full((dim, 1), ell)
+        ell_ = jnp.array([ell] * dim)[..., None]
     else:
         ell_ = jnp.asarray(ell)
     if jnp.shape(ell_) != (dim, 1):

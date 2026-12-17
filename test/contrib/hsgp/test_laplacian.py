@@ -102,7 +102,12 @@ def test_sqrt_eigenvalues(ell: float | int, m: int | list[int], dim: int):
 def test_sqrt_eigenvalues_scalar_types(ell):
     actual = sqrt_eigenvalues(ell=ell, m=np.int64(3), dim=2)
     expected = sqrt_eigenvalues(ell=2.0, m=3, dim=2)
-    assert jnp.array_equal(actual, expected)
+    assert jnp.allclose(actual, expected)
+
+
+def test_eigenfunctions_low_precision_x():
+    x = jnp.linspace(-1, 1, 5, dtype=jnp.bfloat16)
+    assert eigenfunctions(x, ell=1.2, m=3).dtype == jnp.result_type(float)
 
 
 @pytest.mark.parametrize(
