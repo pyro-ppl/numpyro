@@ -518,7 +518,7 @@ class BinomialProbs(Distribution):
         :return: Log probability scores evaluated under the Binomial PMF.
         """
         value = jnp.array(value, jnp.result_type(float))
-        log_factorial_n = gammaln(self.total_count + 1)
+        log_factorial_n = gammaln(self.total_count + 1.0)
         log_factorial_k = gammaln(value + 1)
         log_factorial_nmk = gammaln(self.total_count - value + 1)
         probs = clamp_probs(self.probs)
@@ -675,7 +675,7 @@ class BinomialLogits(Distribution):
         total_count = jnp.array(self.total_count, dtype=jnp.result_type(float))
         log_binom = (
             gammaln(total_count + 1)
-            - gammaln(value + 1)
+            - gammaln(value + 1.0)
             - gammaln(total_count - value + 1)
         )
         log_p = jnp.where(value == 0, 0.0, -softplus(-self.logits))
@@ -1439,7 +1439,7 @@ class MultinomialProbs(Distribution):
         :return: Log probability scores evaluated under the Multinomial PMF.
         """
         value = jnp.array(value, jnp.result_type(float))
-        return gammaln(self.total_count + 1) + jnp.sum(
+        return gammaln(self.total_count + 1.0) + jnp.sum(
             xlogy(value, self.probs) - gammaln(value + 1), axis=-1
         )
 
@@ -1605,8 +1605,8 @@ class MultinomialLogits(Distribution):
             self._validate_sample(value)
         log_pmf = self.logits - logsumexp(self.logits, axis=-1, keepdims=True)
         log_pmf = jnp.where(value == 0, 0.0, log_pmf)
-        return jnp.sum(value * log_pmf - gammaln(value + 1), axis=-1) + gammaln(
-            self.total_count + 1
+        return jnp.sum(value * log_pmf - gammaln(value + 1.0), axis=-1) + gammaln(
+            self.total_count + 1.0
         )
 
     @lazy_property
