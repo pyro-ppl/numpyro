@@ -149,6 +149,8 @@ def test_effective_sample_size():
         (0.9, 9, 5.375526),
         (0.9, 20, 2.773699),
         (0.9, 21, 2.867742),
+        # the last pair is positive but its even lag is negative
+        (0.0, 6, 24.760037),
     ],
 )
 def test_effective_sample_size_ar1(phi, num_draws, expected):
@@ -160,6 +162,12 @@ def test_effective_sample_size_ar1(phi, num_draws, expected):
         x[:, t] = phi * x[:, t - 1] + noise[:, t]
     n_eff = effective_sample_size(x)
     assert_allclose(n_eff, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize("value", [1.0, 0.1, True])
+def test_effective_sample_size_constant(value):
+    # rounding in the mean leaves 0.1 draws with a tiny positive variance
+    assert np.isnan(effective_sample_size(np.full((4, 100), value)))
 
 
 @pytest.mark.parametrize("num_draws", [500, 501])

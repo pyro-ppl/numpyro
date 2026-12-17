@@ -211,7 +211,9 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
 
     # find autocorrelation at lag k (from Stan reference)
     var_within, var_estimator = _compute_chain_variance_stats(x)
-    rho_k = 1.0 - (var_within - gamma_k_c.mean(axis=0)) / var_estimator
+    # equal draws give 0/0 here; n_eff is set to nan for them below
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rho_k = 1.0 - (var_within - gamma_k_c.mean(axis=0)) / var_estimator
     # correlation at lag 0 is always 1
     rho_k[0] = 1.0
 
@@ -235,8 +237,11 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
     tau = tau + np.where((rho_even_last > 0) | (Rho_last >= 0), rho_even_last, 0.0)
     # as in Stan, tau = 2 if the first pair is not positive or N < 6
     tau = np.where(last == 0, 2.0, tau)
-    # as in Stan, n_eff is undefined if all draws are equal or a draw is not finite
-    tau = np.where(var_estimator > 0, tau, np.nan)
+    # as in Stan, n_eff is undefined if all draws are equal or a draw is not
+    # finite; compare the draws too, as rounding in the mean can leave equal
+    # draws with a tiny positive variance
+    is_varying = x.max(axis=(0, 1)) > x.min(axis=(0, 1))
+    tau = np.where((var_estimator > 0) & is_varying, tau, np.nan)
     # as in Stan, cap n_eff at N log10(N) so that tau stays positive
     tau = np.maximum(tau, 1.0 / np.log10(np.prod(x.shape[:2])))
     n_eff = np.prod(x.shape[:2]) / tau
