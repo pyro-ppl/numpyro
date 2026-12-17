@@ -134,6 +134,36 @@ def test_gradient(model, guide, params, data):
     assert_equal(actual_grads, expected_grads, prec=0.02)
 
 
+@pytest.mark.parametrize("scale", [1.0, 4.0])
+def test_gradient_scaled_score_function(scale):
+    # the score function term of TraceGraph_ELBO must not be scaled:
+    # handlers.scale (and plate subsampling) is already applied to the costs
+    data = np.array([-0.5, 2.0])
+
+    def model(params):
+        with handlers.scale(scale=scale):
+            model_0(data, params)
+
+    def guide(params):
+        with handlers.scale(scale=scale):
+            guide_0(data, params)
+
+    transform = dist.biject_to(dist.constraints.simplex)
+    params_raw = jax.tree.map(transform.inv, params_0)
+
+    def loss_fn(elbo, guide, params_raw):
+        params = jax.tree.map(transform, params_raw)
+        return elbo.loss(random.key(0), {}, model, guide, params)
+
+    expected_grads = jax.grad(loss_fn, argnums=2)(
+        infer.TraceEnum_ELBO(), config_enumerate(guide), params_raw
+    )
+    actual_grads = jax.grad(loss_fn, argnums=2)(
+        infer.TraceGraph_ELBO(num_particles=10_000), guide, params_raw
+    )
+    assert_equal(actual_grads, expected_grads, prec=0.02 * scale)
+
+
 def kl_model_0_z1z2z3(params):
     # Model
     # z1
