@@ -6054,6 +6054,15 @@ def test_uniform_log_prob_outside_support():
         d.log_prob(-0.5)
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
+def test_sparse_poisson_log_prob_at_max_count(dtype):
+    counts = jnp.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
+    rate = jnp.array([[100.0], [200.0]])
+    actual = dist.Poisson(rate, is_sparse=True).log_prob(counts)
+    expected = dist.Poisson(rate).log_prob(counts)
+    assert_allclose(actual, expected, rtol=1e-5)
+
+
 @pytest.mark.parametrize("rate", [0, 1, 2, 5, 10, 1e-6, 1e2])
 @pytest.mark.parametrize("value", [0, 1, 2, 5, 10])
 def test_poisson_dtype_consistency(rate, value):
