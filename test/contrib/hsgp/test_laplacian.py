@@ -150,6 +150,7 @@ def test_eigenfunctions(x: ArrayLike, ell: float | int, m: int | list[int]):
         (np.array([1, 1])[..., None], 2, False),
         (np.array([1, 1]), 2, True),
         (np.array([1, 1]), 2, True),
+        ((1, 1), 2, True),
         ([1, 1], 1, True),
         (np.array([1, 1]), 1, True),
         (np.array([1, 1]), 1, True),
@@ -163,11 +164,13 @@ def test_eigenfunctions(x: ArrayLike, ell: float | int, m: int | list[int]):
         "ell-jax-array",
         "ell-array-fail",
         "ell-jax-array-fail",
+        "ell-tuple-fail",
         "dim-fail",
         "dim-fail-array",
         "dim-fail-jax",
     ],
 )
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_convert_ell(ell, dim, xfail):
     if xfail:
         with pytest.raises(ValueError):
