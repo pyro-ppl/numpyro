@@ -729,8 +729,9 @@ def periodic_repeat(x, size, dim):
         dim -= jnp.ndim(x)
 
     period = jnp.shape(x)[dim]
-    repeats = (size + period - 1) // period
-    result = jnp.repeat(x, repeats, axis=dim)
+    repeats = [1] * jnp.ndim(x)
+    repeats[dim] = (size + period - 1) // period
+    result = jnp.tile(x, repeats)
     result = result[(Ellipsis, slice(None, size)) + (slice(None),) * (-1 - dim)]
     return result
 
