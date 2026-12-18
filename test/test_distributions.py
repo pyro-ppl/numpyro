@@ -714,6 +714,7 @@ CONTINUOUS = [
     T(dist.Laplace, 0.0, 1.0),
     T(dist.Laplace, 0.5, np.array([1.0, 2.5])),
     T(dist.Laplace, np.array([1.0, -0.5]), np.array([2.3, 3.0])),
+    T(dist.Laplace, np.array([1.0, -0.5]), 2.0),
     T(dist.LKJ, 2, 0.5, "onion"),
     T(dist.LKJ, 5, np.array([0.5, 1.0, 2.0]), "cvine"),
     T(dist.LKJCholesky, 2, 0.5, "onion"),
@@ -899,6 +900,12 @@ CONTINUOUS = [
         np.arange(6, dtype=np.float32).reshape((3, 2)),
         np.array([1.0, 2.0, 3.0], dtype=np.float32),
     ),
+    T(
+        dist.LowRankMultivariateNormal,
+        np.zeros(2),
+        np.array([[[1.0], [0.0]], [[0.5], [1.0]]]),
+        np.array([1.0, 1.0]),
+    ),
     T(dist.Normal, 0.0, 1.0),
     T(dist.Normal, 1.0, np.array([1.0, 2.0])),
     T(dist.Normal, np.array([0.0, 1.0]), np.array([[1.0], [2.0]])),
@@ -909,6 +916,8 @@ CONTINUOUS = [
     T(dist.RelaxedBernoulliLogits, np.array([1.0, 3.0]), np.array([3.0, 8.0])),
     T(dist.SoftLaplace, 1.0, 1.0),
     T(dist.SoftLaplace, np.array([-1.0, 50.0]), np.array([4.0, 100.0])),
+    T(dist.SoftLaplace, np.array([-1.0, 50.0]), 4.0),
+    T(dist.SoftLaplace, 1.0, np.array([0.5, 2.0])),
     T(dist.StudentT, 1.0, 1.0, 0.5),
     T(dist.StudentT, 2.0, np.array([1.0, 2.0]), 2.0),
     T(dist.StudentT, np.array([3.0, 5.0]), np.array([[1.0], [2.0]]), 2.0),
@@ -1889,6 +1898,7 @@ def test_entropy_samples(jax_dist, sp_dist, params):
         actual = jax_dist.entropy()
     except NotImplementedError:
         pytest.skip(reason=f"distribution {jax_dist} does not implement `entropy`")
+    assert jnp.shape(actual) == jax_dist.batch_shape
 
     samples = jax_dist.sample(jax.random.key(8), (1000,))
     neg_log_probs = -jax_dist.log_prob(samples)
