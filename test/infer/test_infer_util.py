@@ -530,6 +530,23 @@ def test_init_to_mean_eight_schools():
         initialize_model(rng_key, model, init_strategy=init_to_mean)
 
 
+class _LocMean(dist.Normal):
+    @property
+    def mean(self):
+        return self.loc  # omits the batch axes of scale
+
+
+@pytest.mark.parametrize("sample_shape", [(), (4,)])
+def test_init_to_mean_has_site_shape(sample_shape):
+    fn = _LocMean(0.0, np.array([1.0, 100.0]))
+
+    def model():
+        numpyro.sample("x", fn, sample_shape=sample_shape)
+
+    params = initialize_model(random.key(0), model, init_strategy=init_to_mean)[0]
+    assert params.z["x"].shape == fn.shape(sample_shape)
+
+
 @pytest.mark.parametrize(
     "init_strategy",
     [
