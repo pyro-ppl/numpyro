@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Example: Bayesian Causal JEPA
-=============================
+Example: Causal Outcome Regression with an Auxiliary JEPA Loss
+==============================================================
 
 Joint Embedding Predictive Architectures (JEPA) predict the *representation*
 of a target view from a context view instead of reconstructing raw
-observations.  This example combines such a prediction objective with a
-Bayesian structural causal model: one shared ``stax`` encoder feeds both a
-JEPA predictor and an outcome regression, and ``handlers.do`` is used to query
-interventional outcomes.
+observations.  This example is a Bayesian structural causal model for an
+outcome regression with an auxiliary self-supervised JEPA loss: one shared
+``stax`` encoder feeds both a JEPA predictor and the outcome regression, and
+``handlers.do`` is used to query interventional outcomes.  The two parts share
+only the encoder's first layer; the JEPA loss does not identify or change the
+average treatment effect (ATE), which comes entirely from the adjusted
+outcome regression.
 
 We simulate a confounded system::
 
@@ -31,11 +34,11 @@ adjustment: ``y`` is regressed on ``t`` and on a learned proxy
 is an auxiliary objective; it does not affect the ATE estimate (setting
 ``--jepa-coeff 0 --var-coeff 0`` leaves ``tau`` essentially unchanged).
 
-For every observation we draw ``do_t ~ Bernoulli(1/2)`` and pair the context
-with ``x_tgt(do_t)``.  This randomisation gives every context examples of both
-treatment arms (positivity) for the embedding predictor.  It does not remove a
-backdoor path: the predictor already sees ``z`` through ``x_ctx``, and pairing
-with the observed ``t`` instead still trains the model.
+Each context is paired with ``x_tgt(t)``, the target view under the treatment
+the unit actually received, so training never uses an outcome for a treatment
+the unit did not get; ``do_t`` is therefore the observed ``t``.  ``x_tgt0``
+and ``x_tgt1`` are kept only for the embedding diagnostics, which swap those
+inputs to measure the embedding gap.
 
 The NumPyro model combines three ingredients:
 
@@ -55,19 +58,30 @@ The NumPyro model combines three ingredients:
    context and predicted embeddings (the target branch is stop-gradient)
    keeps the representation from collapsing to a constant.
 
-Global causal parameters are given an ``AutoNormal`` variational guide.  After
-SVI, ``handlers.do`` replaces only the ``t`` sample site, so interventions
-change ``y`` but not the embeddings, which are computed before that site from
-the ``do_t`` and ``x_tgt`` inputs.  We report the posterior ATE and,
-separately, an embedding gap computed once from the fitted parameters by
-swapping the target views fed to the predictor.  The gap comes from those
-inputs, not from ``do``.  The JEPA score is the prediction MSE divided by the
-spread of the target embeddings, so 1.0 is no better than predicting the mean
-and a collapsed representation does not look artificially good.
+Global causal parameters are given an ``AutoNormal`` variational guide.
+``numpyro.module`` stores the encoder and predictor weights as ``param``
+sites, i.e. point estimates, so the variational posterior over ``tau`` treats
+``z_hat`` as known exactly.  The reported 90% interval is therefore
+conditional on the fitted encoder and ignores its uncertainty: it can be too
+narrow, and the encoder may absorb part of the outcome noise (posterior
+``sigma`` can fall below the true 0.1).  A Bayesian encoder would be the real
+fix, but ``stax`` has no ``random_*_module`` helper, so this example keeps
+point-estimate network weights.  After SVI, ``handlers.do`` replaces only the
+``t`` sample site, so interventions change ``y`` but not the embeddings,
+which are computed before that site from the ``do_t`` and ``x_tgt`` inputs.
+We report the posterior ATE and, separately, an embedding gap computed once
+from the fitted parameters by swapping the target views fed to the predictor.
+The gap comes from those inputs, not from ``do``.  The JEPA score is the
+prediction MSE divided by the spread of the target embeddings, so 1.0 is no
+better than predicting the mean and a collapsed representation does not look
+artificially good.
 
 Usage::
 
     python examples/jepa.py --num-steps 3000 --device cpu
+
+With the default learning rate of ``1.0e-2``, 3000 Adam steps converge across
+seeds 0-19; the earlier ``1.0e-3`` default left several seeds underfit.
 
 **References:**
 
@@ -189,9 +203,6 @@ def model(
     # with the summed per-observation likelihood and JEPA energies.
     numpyro.factor("anti_collapse", -var_coeff * N * collapse_loss)
 
-    numpyro.deterministic("s_pred", s_pred)
-    numpyro.deterministic("s_tgt", s_tgt)
-
     # --- Bayesian structural causal model ----------------------------------
     a = numpyro.sample("a", dist.Normal(0.0, 1.0))
     b = numpyro.sample("b", dist.Normal(0.0, 1.0).expand([dim_z]).to_event(1))
@@ -216,7 +227,7 @@ def model(
 def get_data(rng_key, args):
     """Simulate a confounded system and render both potential-outcome views."""
     N, dz, dv = args.num_data, args.dim_z, args.dim_view
-    keys = random.split(rng_key, 10)
+    keys = random.split(rng_key, 9)
 
     # Fixed, unknown to the learner, linear "renderers" for the two views.
     W_ctx = random.normal(keys[0], (dz, dv)) / jnp.sqrt(dz)
@@ -245,12 +256,10 @@ def get_data(rng_key, args):
     x_tgt0 = jnp.tanh(jnp.dot(feat0, W_tgt)) + noise_tgt
     x_tgt1 = jnp.tanh(jnp.dot(feat1, W_tgt)) + noise_tgt
 
-    # Randomised pairing: each context sees both treatment arms, which gives
-    # the embedding predictor positivity.  It is not a backdoor adjustment;
-    # z is already visible through x_ctx, and pairing with the observed t
-    # instead of do_t still trains the model.
-    do_t = random.bernoulli(keys[9], 0.5, (N,)).astype(jnp.float32)
-    x_tgt = jnp.where(do_t[:, None] > 0, x_tgt1, x_tgt0)
+    # Pair each context with the target view under the observed treatment.
+    # x_tgt0 / x_tgt1 are kept only for the embedding diagnostics.
+    do_t = t
+    x_tgt = jnp.where(t[:, None] > 0, x_tgt1, x_tgt0)
 
     assert x_ctx.shape == x_tgt0.shape == x_tgt1.shape == (N, dv)
     assert t.shape == y.shape == do_t.shape == (N,)
@@ -290,35 +299,19 @@ def run_inference(model_kwargs, train_inputs, args, rng_key):
     return svi_result, guide
 
 
-def posterior_samples(guide, params, train_inputs, model_kwargs, args, rng_key):
-    """Draw posterior samples of ``(a, b, beta, tau, sigma)`` from the guide."""
-    # AutoNormal ignores the extra kwargs, but forwarding them keeps a
-    # cold-start prototype trace (which replays the model) valid.
-    predictive = Predictive(
-        guide, params=params, num_samples=args.num_posterior_samples
-    )
-    return predictive(rng_key, **train_inputs, **model_kwargs)
-
-
-def interventional_predictive(posterior, params, data, do_value, model_kwargs, rng_key):
+def interventional_predictive(
+    posterior, params, train_inputs, do_value, model_kwargs, rng_key
+):
     """Sample ``p(Y | do(T = do_value))``.
 
-    ``handlers.do`` only replaces the ``t`` sample site, so it changes ``y``
-    but not the embeddings: those are computed before that site from the
-    ``do_t`` and ``x_tgt`` arguments.  The embedding gap is computed
-    separately in ``embedding_diagnostics`` by swapping those inputs.
+    ``handlers.do`` only replaces the ``t`` sample site; ``x_tgt`` and
+    ``do_t`` feed the JEPA factor only, so swapping target views here has no
+    effect on ``y``.  The embedding gap is computed separately in
+    ``embedding_diagnostics`` by swapping those inputs.
     """
-    N = data["x_ctx"].shape[0]
-    do_t = jnp.full((N,), float(do_value))
-    x_tgt = data["x_tgt1"] if do_value == 1 else data["x_tgt0"]
-    inputs = dict(
-        x_ctx=data["x_ctx"],
-        x_tgt=x_tgt,
-        do_t=do_t,
-        t_obs=None,
-        y_obs=None,
-    )
-    intervened = handlers.do(model, data={"t": do_t})
+    N = train_inputs["x_ctx"].shape[0]
+    inputs = dict(train_inputs, t_obs=None, y_obs=None)
+    intervened = handlers.do(model, data={"t": jnp.full((N,), float(do_value))})
     predictive = Predictive(
         intervened,
         posterior,
@@ -366,7 +359,7 @@ def embedding_diagnostics(params, data, model_kwargs):
 
 
 def print_results(tau, pred0, pred1, losses, true_tau, emb_gap, jepa_score):
-    header = "=" * 24 + " Bayesian Causal JEPA " + "=" * 24
+    header = "=" * 24 + " Bayesian Outcome Regression + Auxiliary JEPA " + "=" * 24
     print("\n" + header + "\n")
     tau_mean, tau_std = float(jnp.mean(tau)), float(jnp.std(tau))
     lo, hi = np.percentile(np.asarray(tau), [5.0, 95.0])
@@ -374,8 +367,9 @@ def print_results(tau, pred0, pred1, losses, true_tau, emb_gap, jepa_score):
     y_do1 = jnp.mean(pred1["y"])
     ate_ppc = float(y_do1 - y_do0)
     print("true ATE (tau)                       : {:.3f}".format(true_tau))
+    print("posterior tau (given fitted encoder)")
     print(
-        "posterior tau    mean / std / 90% CI : {:.3f} / {:.3f} / [{:.3f}, {:.3f}]".format(
+        "  mean / std / 90% CI                : {:.3f} / {:.3f} / [{:.3f}, {:.3f}]".format(
             tau_mean, tau_std, lo, hi
         )
     )
@@ -407,21 +401,27 @@ def main(args):
 
     svi_result, guide = run_inference(model_kwargs, train_inputs, args, rng_key_svi)
     params = svi_result.params
-    posterior = posterior_samples(
-        guide, params, train_inputs, model_kwargs, args, rng_key_post
-    )
+    posterior = Predictive(
+        guide, params=params, num_samples=args.num_posterior_samples
+    )(rng_key_post)
     tau = posterior["tau"]
 
     key_do0, key_do1 = random.split(rng_key_do)
-    pred0 = interventional_predictive(posterior, params, data, 0, model_kwargs, key_do0)
-    pred1 = interventional_predictive(posterior, params, data, 1, model_kwargs, key_do1)
+    pred0 = interventional_predictive(
+        posterior, params, train_inputs, 0, model_kwargs, key_do0
+    )
+    pred1 = interventional_predictive(
+        posterior, params, train_inputs, 1, model_kwargs, key_do1
+    )
     emb_gap, jepa_score = embedding_diagnostics(params, data, model_kwargs)
     print_results(tau, pred0, pred1, svi_result.losses, true_tau, emb_gap, jepa_score)
 
 
 if __name__ == "__main__":
     assert numpyro.__version__.startswith("0.22.0")
-    parser = argparse.ArgumentParser(description="Bayesian Causal JEPA example")
+    parser = argparse.ArgumentParser(
+        description="Causal outcome regression with an auxiliary JEPA loss"
+    )
     parser.add_argument("-n", "--num-steps", nargs="?", default=3000, type=int)
     parser.add_argument("--num-data", nargs="?", default=512, type=int)
     parser.add_argument("--num-posterior-samples", nargs="?", default=400, type=int)
@@ -431,7 +431,7 @@ if __name__ == "__main__":
     parser.add_argument("--hidden-dim", nargs="?", default=64, type=int)
     parser.add_argument("--jepa-coeff", nargs="?", default=5.0, type=float)
     parser.add_argument("--var-coeff", nargs="?", default=1.0, type=float)
-    parser.add_argument("-lr", "--learning-rate", nargs="?", default=1.0e-3, type=float)
+    parser.add_argument("-lr", "--learning-rate", nargs="?", default=1.0e-2, type=float)
     parser.add_argument("--seed", nargs="?", default=0, type=int)
     parser.add_argument("--device", default="cpu", type=str, help='use "cpu" or "gpu".')
     args = parser.parse_args()
