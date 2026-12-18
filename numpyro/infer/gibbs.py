@@ -221,34 +221,38 @@ def discrete_support_sizes(
     }
 
 
-def _flat_support_sizes(model_trace: TraceT, sites: Sequence[str]) -> np.ndarray:
-    """Support sizes flattened in :func:`ravel_pytree` leaf order, as a static numpy array.
+def _flat_support_metadata(
+    model_trace: TraceT, sites: Sequence[str]
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Return static sizes and, if needed, padded values in ravel_pytree order."""
+    # The support is read from the initialization trace, as for the support sizes.
+    # Do not re-enumerate inside a proposal, where model arguments may be tracers.
+    with jax.ensure_compile_time_eval():
+        supports = []
+        for name in sorted(sites):
+            site = model_trace[name]
+            values = np.asarray(site["fn"].enumerate_support(False))
+            size = values.shape[0]
+            shape = jnp.shape(site["value"])
+            supports.append(np.broadcast_to(values, (size,) + shape).reshape(size, -1))
 
-    Built with pure numpy so that it stays concrete when `init` runs under a staging
-    trace such as :func:`jax.pmap` (`jnp` operations would produce tracers there).
-    """
-    sizes = discrete_support_sizes(model_trace, sites)
-    return np.concatenate([np.ravel(leaf) for leaf in jax.tree.leaves(sizes)])
-
-
-def _discrete_support_values(
-    model: ModelT,
-    z: SiteValues,
-    model_args: ModelArgs,
-    model_kwargs: ModelKwargs | None,
-) -> dict[str, jax.Array]:
-    """Read support values at the current conditioning without caching tracers."""
-    model_trace = prototype_trace(
-        conditioned(model),
-        random.key(0),
-        model_args,
-        with_conditioning(model_kwargs, z),
+    sizes = np.concatenate(
+        [np.full(values.shape[1], values.shape[0]) for values in supports]
     )
-    result = {}
-    for name, value in z.items():
-        support = model_trace[name]["fn"].enumerate_support(False)
-        result[name] = jnp.broadcast_to(support, (support.shape[0],) + jnp.shape(value))
-    return result
+    if all(
+        np.all(values == np.arange(values.shape[0])[:, None]) for values in supports
+    ):
+        return sizes, None
+
+    max_size = max(values.shape[0] for values in supports)
+    table = np.concatenate(
+        [
+            np.pad(values, ((0, max_size - values.shape[0]), (0, 0)), mode="edge")
+            for values in supports
+        ],
+        axis=1,
+    )
+    return sizes, table
 
 
 def subsample_plate_sizes(model_trace: TraceT) -> dict[str, tuple[int, int]]:
@@ -1065,9 +1069,12 @@ def select_discrete_proposal(random_walk: bool, modified: bool) -> ProposalFn:
 
 def _enumerated_proposal(
     proposal_fn: ProposalFn,
-    support_fn: Callable[[SiteValues], dict[str, jax.Array]],
+    support_values_flat: np.ndarray | None,
 ) -> ProposalFn:
     """Translate proposals between enumeration indices and actual support values."""
+
+    if support_values_flat is None:
+        return proposal_fn
 
     def enumerated_proposal_fn(
         rng_key: jax.Array,
@@ -1078,19 +1085,7 @@ def _enumerated_proposal(
         support_size: jax.Array,
     ) -> tuple[jax.Array, SiteValues, jax.Array, jax.Array]:
         z_flat, unravel_fn = ravel_pytree(z)
-        supports = jax.tree.leaves(support_fn(z))
-        max_size = max(values.shape[0] for values in supports)
-        values = jnp.concatenate(
-            [
-                jnp.pad(
-                    support.reshape((support.shape[0], -1)),
-                    ((0, max_size - support.shape[0]), (0, 0)),
-                    mode="edge",
-                )
-                for support in supports
-            ],
-            axis=1,
-        )
+        values = jnp.asarray(support_values_flat, dtype=z_flat.dtype)
         indices = jnp.argmax(values == z_flat, axis=0).astype(z_flat.dtype)
 
         def to_values(z_indices: SiteValues) -> SiteValues:
@@ -1184,7 +1179,8 @@ class DiscreteGibbs(MCMCKernel):
     The potential is the negative log joint of the model at the block's (constrained) values,
     with every other latent site fixed to the conditioning values passed through the model
     keyword arguments; sites marked `infer={"enumerate": "parallel"}` are marginalized exactly
-    as in HMC.
+    as in HMC. Discrete supports are read at initialization and held fixed
+    throughout the chain.
 
     :param model: the model.
     :param bool random_walk: uniform proposals over the support instead of the exact
@@ -1209,6 +1205,7 @@ class DiscreteGibbs(MCMCKernel):
         # static metadata resolved at `init`
         self._sites: tuple[str, ...] | None = None
         self._support_sizes_flat: np.ndarray | None = None
+        self._support_values_flat: np.ndarray | None = None
         self._enum = False
         # closes over trace values, rebuilt at every `init`
         self._prepared_model: ModelT | None = None
@@ -1270,7 +1267,9 @@ class DiscreteGibbs(MCMCKernel):
                 "or use DiscreteGibbs as a block of Gibbs."
             )
         self._sites = sites
-        self._support_sizes_flat = _flat_support_sizes(model_trace, sites)
+        self._support_sizes_flat, self._support_values_flat = _flat_support_metadata(
+            model_trace, sites
+        )
         self._enum = any(
             site["type"] == "sample"
             and not site["is_observed"]
@@ -1298,15 +1297,7 @@ class DiscreteGibbs(MCMCKernel):
             "`init` must be called before `sample`."
         )
         rng_key, key_sweep = random.split(state.rng_key)
-        proposal_fn = _enumerated_proposal(
-            self._proposal_fn,
-            partial(
-                _discrete_support_values,
-                self._model,
-                model_args=model_args,
-                model_kwargs=model_kwargs,
-            ),
-        )
+        proposal_fn = _enumerated_proposal(self._proposal_fn, self._support_values_flat)
         z, pe = discrete_gibbs_sweep(
             key_sweep,
             state.z,
@@ -1332,6 +1323,7 @@ class DiscreteGibbs(MCMCKernel):
         kernel._model = wrapper(self._model)
         kernel._sites = None
         kernel._support_sizes_flat = None
+        kernel._support_values_flat = None
         kernel._prepared_model = None
         return kernel
 

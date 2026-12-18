@@ -15,9 +15,8 @@ import jax.numpy as jnp
 from numpyro._typing import ConstrainFn, ModelArgs, ModelKwargs, ModelT, SiteValues
 from numpyro.infer.gibbs import (
     ModelWrapper,
-    _discrete_support_values,
     _enumerated_proposal,
-    _flat_support_sizes,
+    _flat_support_metadata,
     conditioned,
     discrete_latent_sites,
     prototype_trace,
@@ -47,6 +46,8 @@ class MixedHMC(MCMCKernel):
        Guangyao Zhou (2020)
     2. *Peskun's theorem and a modified discrete-state Gibbs sampler*,
        Liu, J. S. (1996)
+
+    Discrete supports are read at initialization and held fixed throughout the chain.
 
     :param inner_kernel: A :class:`~numpyro.infer.hmc.HMC` kernel.
     :param int num_discrete_updates: Number of times to update discrete variables.
@@ -115,6 +116,7 @@ class MixedHMC(MCMCKernel):
         # static metadata resolved at `init`
         self._gibbs_sites: tuple[str, ...] = ()
         self._support_sizes_flat: np.ndarray | None = None
+        self._support_values_flat: np.ndarray | None = None
         self._num_warmup = None
         self._wa_update = None
 
@@ -172,7 +174,9 @@ class MixedHMC(MCMCKernel):
             raise ValueError(
                 "Cannot detect any discrete latent variables in the model."
             )
-        self._support_sizes_flat = _flat_support_sizes(model_trace, self._gibbs_sites)
+        self._support_sizes_flat, self._support_values_flat = _flat_support_metadata(
+            model_trace, self._gibbs_sites
+        )
         if self._num_discrete_updates is None:
             self._num_discrete_updates = self._support_sizes_flat.shape[0]
         self._num_warmup = num_warmup
@@ -244,6 +248,10 @@ class MixedHMC(MCMCKernel):
         num_discretes = self._support_sizes_flat.shape[0]
         support_sizes_flat = jnp.asarray(self._support_sizes_flat)
 
+        discrete_proposal_fn = _enumerated_proposal(
+            self._discrete_proposal_fn, self._support_values_flat
+        )
+
         def potential_fn(z_gibbs, z_hmc):
             return self.inner_kernel.get_potential_fn(
                 model_args, with_conditioning(model_kwargs, z_gibbs)
@@ -252,19 +260,6 @@ class MixedHMC(MCMCKernel):
         def update_discrete(
             idx, rng_key, hmc_state, z_discrete, ke_discrete, delta_pe_sum
         ):
-            kwargs = with_conditioning(model_kwargs, z_discrete)
-            continuous = self.inner_kernel.get_constrain_fn(model_args, kwargs)(
-                hmc_state.z
-            )
-            discrete_proposal_fn = _enumerated_proposal(
-                self._discrete_proposal_fn,
-                partial(
-                    _discrete_support_values,
-                    self._model,
-                    model_args=model_args,
-                    model_kwargs=with_conditioning(model_kwargs, continuous),
-                ),
-            )
             # Algo 1, line 19: get a new discrete proposal
             (
                 rng_key,

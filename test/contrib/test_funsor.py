@@ -611,6 +611,23 @@ def test_shifted_discrete_uniform_enumeration():
     assert_allclose(infer_discrete(model, first_available_dim=-1, temperature=0)(), 7)
 
 
+def test_discrete_uniform_float_bounds_enum_indices():
+    locations = jnp.arange(4.0)
+
+    @config_enumerate
+    def model():
+        x = numpyro.sample("x", dist.DiscreteUniform(0.0, 3.0))
+        numpyro.sample("y", dist.Normal(locations[x], 1.0), obs=2.9)
+        return x
+
+    expected = jnp.log(jnp.mean(jnp.exp(dist.Normal(locations, 1.0).log_prob(2.9))))
+    actual = log_density(enum(model, first_available_dim=-1), (), {}, {})[0]
+    assert_allclose(actual, expected, rtol=1e-6)
+    result = infer_discrete(model, first_available_dim=-1, temperature=0)()
+    assert result == 3
+    assert result.dtype == jnp.result_type(int)
+
+
 @pytest.mark.parametrize("temperature", [0, 1])
 def test_custom_expanded_support_enumeration(temperature):
     values = np.arange(5)[:, None] + np.array([3, 10, 20])

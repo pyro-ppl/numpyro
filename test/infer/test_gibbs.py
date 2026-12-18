@@ -107,13 +107,59 @@ def test_discrete_proposal_maps_enumerated_values(support):
         new = {"x": jnp.array(2)}
         return key, new, index_potential(new), jnp.array(0.0)
 
-    proposal = _enumerated_proposal(check_proposal, lambda z: {"x": support})
+    proposal = _enumerated_proposal(check_proposal, np.asarray(support)[:, None])
     z = {"x": support[1]}
     _, new, pe, _ = proposal(
         random.key(0), z, potential_fn(z), potential_fn, jnp.array(0), jnp.array(3)
     )
     assert_allclose(new["x"], support[2])
     assert_allclose(pe, -np.log(probs[2]), rtol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["standalone", "hmc_gibbs", "mixed_hmc"])
+@pytest.mark.parametrize("case", ["traced_count", "float_bounds"])
+def test_gibbs_samples_with_traced_count_or_float_bounds(kind, case):
+    def model(n):
+        if kind != "standalone":
+            numpyro.sample("z", dist.Normal())
+        distribution = (
+            dist.Binomial(n, 0.5)
+            if case == "traced_count"
+            else dist.DiscreteUniform(0.0, 3.0)
+        )
+        numpyro.sample("x", distribution)
+
+    kernel = (
+        DiscreteGibbs(model)
+        if kind == "standalone"
+        else DiscreteHMCGibbs(NUTS(model))
+        if kind == "hmc_gibbs"
+        else MixedHMC(HMC(model))
+    )
+    mcmc = MCMC(
+        kernel, num_warmup=5, num_samples=20, jit_model_args=True, progress_bar=False
+    )
+    mcmc.run(random.key(0), 5)
+    samples = mcmc.get_samples()["x"]
+    assert samples.shape == (20,)
+    assert samples.dtype == jnp.result_type(int)
+    assert jnp.all((samples >= 0) & (samples <= (5 if case == "traced_count" else 3)))
+
+
+def test_discrete_gibbs_initializes_support_from_parent_site():
+    def model():
+        parent = numpyro.sample("parent", dist.Bernoulli(0.5))
+        numpyro.sample(
+            "child",
+            dist.DiscreteUniform(3 * parent, 3 * parent + 1, validate_args=True),
+        )
+
+    mcmc = MCMC(DiscreteGibbs(model), num_warmup=5, num_samples=20, progress_bar=False)
+    mcmc.run(random.key(0))
+    samples = mcmc.get_samples()
+    assert samples["child"].shape == (20,)
+    low = 3 * samples["parent"]
+    assert jnp.all((samples["child"] >= low) & (samples["child"] <= low + 1))
 
 
 @pytest.mark.parametrize("stride", [1, 2])

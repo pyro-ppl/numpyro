@@ -1238,7 +1238,9 @@ class DiscreteUniform(Distribution):
             )
         low = np.reshape(self.low, -1)[0]
         high = np.reshape(self.high, -1)[0]
-        values = jnp.arange(low, high + 1).reshape((-1,) + (1,) * len(self.batch_shape))
+        values = jnp.arange(low, high + 1, dtype=jnp.result_type(int)).reshape(
+            (-1,) + (1,) * len(self.batch_shape)
+        )
         if expand:
             values = jnp.broadcast_to(values, values.shape[:1] + self.batch_shape)
         return values
@@ -1855,8 +1857,6 @@ class Poisson(Distribution):
 
 def _support_zero_membership(support: constraints.Constraint) -> np.ndarray | None:
     """Zero membership when concrete, or None when it depends on traced values."""
-    if isinstance(support, constraints._Boolean):
-        return np.asarray(True)
     if isinstance(support, constraints._IntegerGreaterThan):
         lower = support.lower_bound
         if not_jax_tracer(lower):
@@ -1995,7 +1995,11 @@ class ZeroInflatedProbs(Distribution):
 
     @constraints.dependent_property(is_discrete=True, event_dim=0)
     def support(self) -> constraints.Constraint:
-        return self._support
+        support = self.base_dist.support
+        assert support is not None
+        if self._base_has_zero:
+            return support
+        return _ZeroInflatedSupport(support)
 
     @lazy_property
     def _zero_membership(self) -> np.ndarray | None:
@@ -2006,14 +2010,6 @@ class ZeroInflatedProbs(Distribution):
     @lazy_property
     def _base_has_zero(self) -> bool:
         return self._zero_membership is not None and bool(np.all(self._zero_membership))
-
-    @property
-    def _support(self) -> constraints.Constraint:
-        support = self.base_dist.support
-        assert support is not None
-        if self._base_has_zero:
-            return support
-        return _ZeroInflatedSupport(support)
 
     @lazy_property
     def mean(self) -> Array:
