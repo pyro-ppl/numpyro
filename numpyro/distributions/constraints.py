@@ -915,7 +915,7 @@ class _PositiveDefiniteCirculantVector(_SingletonConstraint[NonScalarArray]):
         xp = np if isinstance(x, (np.ndarray, np.generic)) else jnp
         tol = 10 * xp.finfo(x.dtype).eps
         rfft = xp.fft.rfft(x)
-        return (xp.abs(rfft.imag) < tol) & (rfft.real > -tol)
+        return xp.all((xp.abs(rfft.imag) < tol) & (rfft.real > -tol), axis=-1)
 
     def feasible_like(self, prototype: NonScalarArray) -> NonScalarArray:
         return jnp.zeros_like(prototype).at[..., 0].set(1.0)
