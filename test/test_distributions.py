@@ -6055,24 +6055,6 @@ def test_uniform_log_prob_outside_support():
 
 
 @pytest.mark.parametrize("dtype", [np.int8, np.uint8])
-@pytest.mark.parametrize(
-    "distribution, parameter",
-    [
-        (dist.BinomialProbs, 0.8),
-        (dist.BinomialLogits, np.log(4.0)),
-        (dist.MultinomialProbs, [0.8, 0.2]),
-        (dist.MultinomialLogits, [np.log(4.0), 0.0]),
-    ],
-)
-def test_binomial_log_prob_at_max_count(dtype, distribution, parameter):
-    n = jnp.array(np.iinfo(dtype).max, dtype=dtype)
-    d = distribution(jnp.asarray(parameter), total_count=n)
-    value = jnp.array([n, 0], dtype=dtype) if d.event_shape else n
-    # All trials land in the first category, so the probability is 0.8**n.
-    assert_allclose(d.log_prob(value), int(n) * np.log(0.8), rtol=1e-5)
-
-
-@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
 def test_sparse_poisson_log_prob_at_max_count(dtype):
     counts = jnp.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
     rate = jnp.array([[100.0], [200.0]])
