@@ -2127,12 +2127,6 @@ class Kumaraswamy(Distribution):
     }
     reparametrized_params = ["concentration1", "concentration0"]
     support = constraints.unit_interval
-    # XXX: This flag is used to approximate the Taylor expansion
-    # of KL(Kumaraswamy||Beta) following
-    # https://arxiv.org/abs/1605.06197 Formula (12)
-    # We follow the paper and set this to 10 but to get more precise KL,
-    # we can set this flag to 1000.
-    KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 10
 
     def __init__(
         self,
@@ -2355,7 +2349,7 @@ class Laplace(Distribution):
         .. math::
             H(X) = \ln(2 b) + 1
         """
-        return jnp.log(2 * self.scale) + 1
+        return jnp.broadcast_to(jnp.log(2 * self.scale) + 1, self.batch_shape)
 
 
 class LKJ(TransformedDistribution):
@@ -3415,7 +3409,9 @@ class MultivariateNormal(Distribution):
         """
         (n,) = self.event_shape
         half_log_det = tri_logabsdet(self.scale_tril)
-        return n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det
+        return jnp.broadcast_to(
+            n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det, self.batch_shape
+        )
 
 
 def _is_sparse(A):
@@ -4088,7 +4084,7 @@ class LowRankMultivariateNormal(Distribution):
 
     @property
     def mean(self) -> Array:
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape + self.event_shape)
 
     @lazy_property
     def variance(self) -> Array:
@@ -4582,7 +4578,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathbb{E}[X] = \mu
         """
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape)
 
     @property
     def variance(self) -> Array:
@@ -4591,7 +4587,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathrm{Var}[X] = \left(\frac{\pi \sigma}{2}\right)^{2}
         """
-        return jnp.asarray((jnp.pi / 2 * self.scale) ** 2)
+        return jnp.broadcast_to((jnp.pi / 2 * self.scale) ** 2, self.batch_shape)
 
 
 class StudentT(Distribution):

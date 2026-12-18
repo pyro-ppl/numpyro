@@ -585,10 +585,17 @@ def betaincinv(a, b, y):
         ) from e
 
     dtype = jnp.result_type(float)
+    y = jnp.array(y, dtype=dtype)
+    # TFP skips its root search when its y, or 1 - y after its symmetry step,
+    # equals the 0.5 bracket edge (tensorflow/probability#2034). 1 - y rounds to
+    # 0.5 for y = 0.5 and for the float just below it, so move both up. In float64,
+    # TFP does not converge for a == b < 1 within ~1e-9 of 0.5, so the shift there
+    # is 1e-9 instead of eps. Remove this once TFP is fixed.
+    y = jnp.where(1 - y == 0.5, y + max(1e-9, float(jnp.finfo(dtype).eps)), y)
     return tfp_special.betaincinv(
         jnp.array(a, dtype=dtype),
         jnp.array(b, dtype=dtype),
-        jnp.array(y, dtype=dtype),
+        y,
     )
 
 
@@ -729,8 +736,9 @@ def periodic_repeat(x, size, dim):
         dim -= jnp.ndim(x)
 
     period = jnp.shape(x)[dim]
-    repeats = (size + period - 1) // period
-    result = jnp.repeat(x, repeats, axis=dim)
+    repeats = [1] * jnp.ndim(x)
+    repeats[dim] = (size + period - 1) // period
+    result = jnp.tile(x, repeats)
     result = result[(Ellipsis, slice(None, size)) + (slice(None),) * (-1 - dim)]
     return result
 

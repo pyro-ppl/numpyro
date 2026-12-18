@@ -1806,7 +1806,7 @@ class Poisson(Distribution):
             rate = jnp.broadcast_to(rate, shape).reshape(-1)
             nonzero = np.broadcast_to(jax.device_get(value) > 0, shape).reshape(-1)
             value = jnp.broadcast_to(value, shape).reshape(-1)
-            sparse_value = value[nonzero]
+            sparse_value = jnp.astype(value[nonzero], ftype)
             sparse_rate = rate[nonzero]
             return (
                 jnp.asarray(-rate, dtype=ftype)
