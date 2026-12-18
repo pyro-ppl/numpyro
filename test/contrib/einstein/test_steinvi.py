@@ -206,6 +206,23 @@ def test_incompatible_init_locs(init_loc):
         return
 
 
+def test_callable_instance_init_loc():
+    class CallableInit:
+        def __call__(self, site=None):
+            return init_to_uniform(site)
+
+    def model():
+        numpyro.sample("x", Normal(0.0, 1.0))
+
+    SteinVI(
+        model,
+        AutoNormal(model, init_loc_fn=CallableInit()),
+        Adam(1.0),
+        RBFKernel(),
+        num_stein_particles=1,
+    )
+
+
 def test_stein_reinit():
     num_particles = 4
 

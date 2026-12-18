@@ -153,7 +153,7 @@ class SteinVI:
                         init_loc_error_message
                     )
             else:
-                init_fn_name = guide.init_loc_fn.__name__
+                init_fn_name = getattr(guide.init_loc_fn, "__name__", None)
             assert init_fn_name not in [
                 "init_to_feasible",
                 "init_to_value",
