@@ -3359,6 +3359,11 @@ def test_validate_args_of_derived_parameter_under_jit():
             np.array([[[2.0, 0.4], [0.3, 2.0]], [[1.0, 0.1], [0.1, 0.0]]]),
             np.array([False, False]),
         ),
+        (
+            constraints.positive_definite_circulant_vector,
+            np.array([[2, 0.5, 0, 0.5], [1, 0.5, 0, 0], [0.5, 0.5, 0, 0.5]]),
+            np.array([True, False, False]),
+        ),
         (constraints.positive_integer, 3, True),
         (
             constraints.positive_integer,
