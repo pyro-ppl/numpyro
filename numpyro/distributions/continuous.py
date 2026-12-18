@@ -5894,10 +5894,6 @@ class InverseWishartCholesky(Distribution):
     :math:`\mathbf{\Psi}` is the positive definite scale matrix and :math:`\Gamma_p`
     is the multivariate gamma function. The rate matrix is :math:`\mathbf{\Psi}^{-1}`.
 
-    .. note:: :code:`mean` returns the Cholesky factor of
-        :math:`\mathbb{E}[\mathbf{X}] = \mathbf{\Psi} / (\nu - p - 1)`, not
-        :math:`\mathbb{E}[\mathbf{L}]`, and :code:`variance` is not implemented (NaN).
-
     Samples are drawn with a Bartlett decomposition of the precision
     :math:`\mathbf{X}^{-1}`: :math:`\mathbf{L} = \mathbf{L}_\Psi \mathbf{A}^{-1}`, where
     :math:`\mathbf{L}_\Psi` is :code:`scale_tril` and :math:`\mathbf{A}` is lower
@@ -5906,6 +5902,25 @@ class InverseWishartCholesky(Distribution):
     :math:`\mathbf{A}^T \mathbf{A} \sim W(\mathbf{I}, \nu)`. The degrees of freedom
     increase with :math:`i`, unlike :class:`WishartCholesky`, because
     :math:`\mathbf{A}^T` is the upper-triangular Bartlett factor.
+
+    With :math:`k_j = \nu - p + j`, the mean and the elementwise variance are
+
+    .. math::
+
+        \mathbb{E}[L_{ij}] = (\mathbf{L}_\Psi)_{ij}
+        \frac{\Gamma((k_j - 1) / 2)}{\sqrt{2} \, \Gamma(k_j / 2)}
+        \quad (\nu > p),
+
+    .. math::
+
+        \operatorname{Var}[L_{ij}] =
+        \frac{(\mathbf{L}_\Psi)_{ij}^2}{k_j - 2}
+        + \sum_{l=j+1}^{i} \frac{(\mathbf{L}_\Psi)_{il}^2}{(k_j - 1)(k_j - 2)}
+        - \mathbb{E}[L_{ij}]^2
+        \quad (\nu > p + 1).
+
+    .. note:: :code:`mean` returns ``nan`` where :math:`\nu \le p` and
+        :code:`variance` returns ``nan`` where :math:`\nu \le p + 1`.
 
     :param concentration: Degrees of freedom parameter (often denoted :math:`\nu`).
         Must be greater than `p - 1` where `p` is the dimension of the scale matrix.
@@ -6040,25 +6055,28 @@ class InverseWishartCholesky(Distribution):
 
     @lazy_property
     def mean(self) -> Array:
-        # Approximate: chol(E[X]) where E[X] = Psi / (nu - p - 1) for nu > p + 1
+        # The sampler gives L = scale_tril @ inv(A). Flipping the signs of the
+        # off-diagonal normals in A shows that the off-diagonal elements of inv(A) have
+        # zero expectation. Its diagonal holds the reciprocals of the chi variables.
         p = self.scale_tril.shape[-1]
-        mean_x = jnp.where(
-            self.concentration[..., None, None] > p + 1,
-            self.scale_matrix / (self.concentration[..., None, None] - p - 1),
-            jnp.full_like(jnp.asarray(self.scale_matrix), jnp.nan),
-        )
-        return jnp.linalg.cholesky(
-            jnp.where(jnp.isnan(mean_x), jnp.eye(p), mean_x)
-        ) * jnp.where(
-            self.concentration[..., None, None] > p + 1,
-            jnp.ones_like(mean_x),
-            jnp.full_like(mean_x, jnp.nan),
-        )
+        k = self.concentration[..., None] - p + 1 + jnp.arange(p)
+        inv_chi = jnp.exp(gammaln((k - 1) / 2) - gammaln(k / 2)) / jnp.sqrt(2)
+        mean = self.scale_tril * inv_chi[..., None, :]
+        return jnp.where(self.concentration[..., None, None] > p, mean, jnp.nan)
 
     @lazy_property
     def variance(self) -> Array:
-        # Variance of Cholesky factor is complex; return NaN for now
-        return jnp.full(self.batch_shape + self.event_shape, jnp.nan)
+        # The elements in one column of inv(A) are uncorrelated. With k_i degrees of
+        # freedom in row i, their second moments are 1 / (k_j - 2) on the diagonal and
+        # 1 / ((k_j - 1) * (k_j - 2)) below it, which follows by forward substitution.
+        p = self.scale_tril.shape[-1]
+        i = jnp.arange(p)
+        k = self.concentration[..., None] - p + 1 + i
+        off_diag = 1 / ((k - 1) * (k - 2))
+        latent = jnp.tril(jnp.broadcast_to(off_diag[..., None, :], k.shape + (p,)))
+        latent = latent.at[..., i, i].set(1 / (k - 2))
+        variance = jnp.square(self.scale_tril) @ latent - jnp.square(self.mean)
+        return jnp.where(self.concentration[..., None, None] > p + 1, variance, jnp.nan)
 
     @classmethod
     def infer_shapes(

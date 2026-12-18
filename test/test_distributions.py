@@ -2556,6 +2556,23 @@ def test_inverse_wishart_variance_undefined_below_threshold():
     assert jnp.isfinite(variance[2]).all()
 
 
+def test_inverse_wishart_cholesky_mean_var():
+    conc = 12.0
+    scale = np.array([[2.0, 0.5, 0.1], [0.5, 1.0, -0.3], [0.1, -0.3, 1.5]])
+    samples = osp.invwishart(df=conc, scale=scale).rvs(200_000, random_state=0)
+    samples = np.linalg.cholesky(samples)
+    d = dist.InverseWishartCholesky(conc, scale_matrix=scale)
+    assert_allclose(d.mean, samples.mean(0), atol=2e-3)
+    assert_allclose(d.variance, samples.var(0), rtol=0.03)
+
+
+def test_inverse_wishart_cholesky_moments_undefined_below_threshold():
+    conc = np.array([2.0, 2.5, 3.0, 3.5])  # with p = 2
+    d = dist.InverseWishartCholesky(conc, scale_tril=np.eye(2))
+    assert_array_equal(jnp.isfinite(d.mean).all((-1, -2)), conc > 2)
+    assert_array_equal(jnp.isfinite(d.variance).all((-1, -2)), conc > 3)
+
+
 @pytest.mark.parametrize(
     "jax_dist, sp_dist, params", CONTINUOUS + DISCRETE + DIRECTIONAL
 )
@@ -2812,10 +2829,6 @@ def test_mean_var(jax_dist, sp_dist, params):
         pytest.skip("Censored distributions do not have mean/var implemented")
     if jax_dist is dist.ProjectedNormal:
         pytest.skip("Mean is defined in submanifold")
-    if jax_dist is dist.InverseWishartCholesky:
-        pytest.skip(
-            "InverseWishartCholesky.mean is an approximation (Cholesky of mean matrix)"
-        )
     if jax_dist is dist.InverseWishart:
         # Skip generic mean_var test; dedicated test_inverse_wishart_variance validates
         # the variance formula with appropriate df values and sample sizes
