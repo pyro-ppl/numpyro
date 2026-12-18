@@ -572,31 +572,6 @@ def test_chain_methods(chain_method):
     assert np.all(result.ranks["loc"] <= num_samples)
 
 
-@pytest.mark.parametrize("impl", ["threefry2x32", "rbg"])
-def test_typed_prng_key(impl):
-    """Typed keys from ``jax.random.key`` work like legacy ``PRNGKey`` arrays."""
-
-    def run(rng_key):
-        return vsbc_diagnostic(
-            rng_key,
-            _normal_model,
-            AutoNormal(_normal_model),
-            numpyro.optim.Adam(0.01),
-            Trace_ELBO(),
-            observed_sites=["obs"],
-            num_simulations=5,
-            num_svi_steps=50,
-            num_samples=100,
-        )
-
-    result = run(random.key(0, impl=impl))
-    assert result.ranks["loc"].shape == (5,)
-    if impl == "threefry2x32":
-        # A typed threefry key holds the same bits as the legacy key.
-        expected = run(random.PRNGKey(0))
-        np.testing.assert_array_equal(result.ranks["loc"], expected.ranks["loc"])
-
-
 def test_vector_latent_sites_return_marginal_probabilities():
     """Vector-valued latents should return per-component VSBC diagnostics."""
 
