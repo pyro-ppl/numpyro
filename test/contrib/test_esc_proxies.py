@@ -1,6 +1,7 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+import numpy as np
 import pytest
 
 import flax.linen as nn
@@ -14,6 +15,27 @@ from numpyro.handlers import seed
 from numpyro.infer import HMC, HMCECS, MCMC, SVI, Trace_ELBO
 from numpyro.infer.autoguide import AutoDelta
 from numpyro.optim import Adam
+
+
+def test_taylor_proxy_rejects_unsupported_degree():
+    def model(data):
+        data = jnp.asarray(data)
+        loc = sample("loc", Normal())
+        with plate("data", len(data), subsample_size=2) as idx:
+            sample("obs", Normal(loc), obs=data[idx])
+
+    data = np.ones(4)
+    ref_params = {"loc": np.array(0.0)}
+    proxy = HMCECS.taylor_proxy(ref_params, degree=3)
+    mcmc = MCMC(
+        HMCECS(HMC(model), proxy=proxy),
+        num_warmup=1,
+        num_samples=1,
+        progress_bar=False,
+    )
+
+    with pytest.raises(ValueError, match="first and second degree"):
+        mcmc.run(random.key(0), data)
 
 
 @pytest.mark.parametrize("num_blocks", [1, 2, 50, 100])

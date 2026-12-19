@@ -170,7 +170,7 @@ def taylor_proxy(reference_params, degree):
 
         if degree == 2:
             TPState = TaylorTwoProxyState
-        elif 1:
+        elif degree == 1:
             TPState = TaylorOneProxyState
         else:
             raise ValueError("Taylor proxy only defined for first and second degree.")
