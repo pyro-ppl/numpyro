@@ -61,27 +61,25 @@ Global causal parameters are given an ``AutoNormal`` variational guide.
 ``numpyro.module`` stores the encoder and predictor weights as ``param``
 sites, i.e. point estimates, so the variational posterior over ``tau`` treats
 ``z_hat`` as known exactly.  The reported 90% interval is therefore
-conditional on the fitted encoder and ignores its uncertainty: in seeds 0-19
-the 90% interval contained the true 1.5 in 6 of 20 runs, including the
-default seed.  The encoder also absorbs part of the outcome noise (posterior
-``sigma`` falls below the true 0.1 in 18 of 20 seeds).  A Bayesian encoder
-would be the real fix, but ``stax`` has no ``random_*_module`` helper, so
-this example keeps point-estimate network weights.  After SVI, ``handlers.do``
-replaces the ``t`` sample site; the predicted embedding follows the
-intervened ``t``, but the interventional predictive returns only ``y``.
-Separately, we report the posterior ATE and an embedding gap computed once
-from the fitted parameters: the change in the predicted embedding when the
-treatment input flips from 0 to 1.  The JEPA score is the prediction MSE
-divided by the spread of the target embeddings, so 1.0 is no better than
-predicting the mean and a collapsed representation does not look artificially
-good.
+conditional on the fitted encoder and ignores its uncertainty: the interval
+misses 1.5 for most seeds, including the default one.  The encoder also
+absorbs part of the outcome noise (posterior ``sigma`` can fall below the
+true 0.1).  A Bayesian encoder would be the real fix, but ``stax`` has no
+``random_*_module`` helper, so this example keeps point-estimate network
+weights.  After SVI, ``handlers.do`` replaces the ``t`` sample site; the
+predicted embedding follows the intervened ``t``, but the interventional
+predictive returns only ``y``.  Separately, we report the posterior ATE and a
+normalized JEPA score computed once from the fitted parameters.  The JEPA
+score is the prediction MSE divided by the mean spread of the target
+embeddings, so 1.0 is no better than predicting the mean and a collapsed
+representation does not look artificially good.
 
 Usage::
 
     python examples/jepa.py --num-steps 3000 --device cpu
 
-With the default learning rate of ``1.0e-2``, 3000 Adam steps give ``tau``
-between 1.475 and 1.527 for seeds 0-19.
+With the default learning rate of ``1.0e-2``, 3000 Adam steps converge across
+random seeds.
 
 **References:**
 
@@ -302,8 +300,8 @@ def interventional_predictive(
     """Sample ``p(Y | do(T = do_value))``.
 
     ``handlers.do`` replaces the ``t`` sample site, which also feeds the JEPA
-    predictor; we return only ``y``.  The embedding gap is computed separately
-    in ``embedding_diagnostics``.
+    predictor; we return only ``y``.  The JEPA score is computed separately in
+    ``embedding_diagnostics``.
     """
     N = train_inputs["x_ctx"].shape[0]
     inputs = dict(train_inputs, t_obs=None, y_obs=None)
@@ -318,15 +316,14 @@ def interventional_predictive(
 
 
 def embedding_diagnostics(params, data, model_kwargs):
-    """Compute the embedding gap and a normalized JEPA score once from params.
+    """Compute a normalized JEPA score once from params.
 
     Both embeddings are deterministic functions of the fitted network weights
-    and the inputs, so no posterior copies are needed.  The gap is the change
-    in the predicted embedding when the treatment column of the predictor
-    input flips from 0 to 1; the predictor never sees a target view.
-    ``x_tgt0`` and ``x_tgt1`` are used only for the MSE in the JEPA score.
-    Dividing the prediction MSE by the spread of the target embeddings makes
-    1.0 equivalent to predicting the mean and prevents a collapsed
+    and the inputs, so no posterior copies are needed.  The predictor never
+    sees a target view; it is evaluated with the treatment column set to 0 and
+    to 1, and the two predictions are compared with ``x_tgt0`` / ``x_tgt1``.
+    Dividing the prediction MSE by the mean spread of the target embeddings
+    makes 1.0 equivalent to predicting the mean and prevents a collapsed
     representation from scoring artificially well.
     """
     N, D = data["x_ctx"].shape
@@ -347,16 +344,18 @@ def embedding_diagnostics(params, data, model_kwargs):
         pred_params, jnp.concatenate([s_ctx, jnp.ones((N, 1))], axis=-1)
     )
 
-    gap = float(jnp.mean(jnp.linalg.norm(s_pred1 - s_pred0, axis=-1)))
     mse = 0.5 * (
         float(jnp.mean(jnp.sum((s_pred0 - s_tgt0) ** 2, axis=-1)))
         + float(jnp.mean(jnp.sum((s_pred1 - s_tgt1) ** 2, axis=-1)))
     )
-    spread = float(jnp.sum(jnp.var(s_tgt1, axis=0))) + 1.0e-8
-    return gap, mse / spread
+    spread = (
+        0.5 * float(jnp.sum(jnp.var(s_tgt0, axis=0)) + jnp.sum(jnp.var(s_tgt1, axis=0)))
+        + 1.0e-8
+    )
+    return mse / spread
 
 
-def print_results(tau, pred0, pred1, losses, true_tau, emb_gap, jepa_score):
+def print_results(tau, pred0, pred1, losses, true_tau, jepa_score):
     header = "=" * 24 + " Bayesian Outcome Regression + Auxiliary JEPA " + "=" * 24
     print("\n" + header + "\n")
     tau_mean, tau_std = float(jnp.mean(tau)), float(jnp.std(tau))
@@ -372,7 +371,6 @@ def print_results(tau, pred0, pred1, losses, true_tau, emb_gap, jepa_score):
         )
     )
     print("E[Y | do(T=1)] - E[Y | do(T=0)]     : {:.3f}".format(ate_ppc))
-    print("embedding gap (t: 0 -> 1)           : {:.3f}".format(emb_gap))
     print("JEPA score (norm.; 1.0 = mean pred)  : {:.4f}".format(jepa_score))
     print(
         "final / initial ELBO loss            : {:.2f} / {:.2f}".format(
@@ -411,8 +409,8 @@ def main(args):
     pred1 = interventional_predictive(
         posterior, params, train_inputs, 1, model_kwargs, key_do1
     )
-    emb_gap, jepa_score = embedding_diagnostics(params, data, model_kwargs)
-    print_results(tau, pred0, pred1, svi_result.losses, true_tau, emb_gap, jepa_score)
+    jepa_score = embedding_diagnostics(params, data, model_kwargs)
+    print_results(tau, pred0, pred1, svi_result.losses, true_tau, jepa_score)
 
 
 if __name__ == "__main__":
