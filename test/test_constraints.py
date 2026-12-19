@@ -193,6 +193,23 @@ def test_singleton_constraint_eq(constraint):
 
 
 @pytest.mark.parametrize(
+    "left, right, expected",
+    [
+        (constraints.positive, constraints.nonnegative, False),
+        (constraints.greater_than(1.0), constraints.greater_than_eq(1.0), False),
+        (constraints.less_than(1.0), constraints.less_than_eq(1.0), False),
+        (constraints.positive, constraints.greater_than(0.0), True),
+        (constraints.nonnegative, constraints.greater_than_eq(0.0), True),
+    ],
+)
+def test_bound_constraint_equality(left, right, expected):
+    assert (left == right) is expected
+    assert (right == left) is expected
+    assert left.eq(right) == expected
+    assert right.eq(left) == expected
+
+
+@pytest.mark.parametrize(
     "logits, expected",
     [
         ([-np.inf, 0.0], True),  # a zero-probability category

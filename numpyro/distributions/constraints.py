@@ -375,7 +375,7 @@ class _GreaterThan(Constraint[NumLike]):
         return (self.lower_bound,), (("lower_bound",), dict())
 
     def eq(self, other: object, static: bool = False) -> ArrayLike:
-        if not isinstance(other, _GreaterThan):
+        if not isinstance(other, _GreaterThan) or isinstance(other, _GreaterThanEq):
             return False
         return array_equiv(self.lower_bound, other.lower_bound, static=static)
 
@@ -639,7 +639,7 @@ class _LessThan(Constraint[NumLike]):
         return (self.upper_bound,), (("upper_bound",), dict())
 
     def eq(self, other: object, static: bool = False) -> ArrayLike:
-        if not isinstance(other, _LessThan):
+        if not isinstance(other, _LessThan) or isinstance(other, _LessThanEq):
             return False
         return array_equiv(self.upper_bound, other.upper_bound, static=static)
 
