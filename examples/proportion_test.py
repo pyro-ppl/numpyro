@@ -144,12 +144,12 @@ def run_inference(
 
 
 def main(args):
-    rng_key, _ = random.split(random.key(3))
-    design_matrix, response = make_dataset(rng_key)
+    data_key, inference_key = random.split(random.key(3))
+    design_matrix, response = make_dataset(data_key)
     run_inference(
         design_matrix,
         response,
-        rng_key,
+        inference_key,
         args.num_warmup,
         args.num_samples,
         args.num_chains,

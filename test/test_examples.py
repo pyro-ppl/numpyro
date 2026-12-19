@@ -1,11 +1,14 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+from argparse import Namespace
 import os
 from subprocess import check_call
 import sys
 
 import pytest
+
+from jax import debug_key_reuse, random
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 EXAMPLES_DIR = os.path.join(os.path.dirname(TESTS_DIR), "examples")
@@ -87,3 +90,17 @@ def test_cpu(example):
     filename, args = example[0], example[1:]
     filename = os.path.join(EXAMPLES_DIR, filename)
     check_call([sys.executable, filename] + args)
+
+
+def test_proportion_test_uses_fresh_inference_key(monkeypatch):
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    import proportion_test
+
+    def check_inference_key(design_matrix, outcome, rng_key, *args):
+        # Exercise the first split in HMC.init without running the sampler.
+        random.split(rng_key)
+
+    monkeypatch.setattr(proportion_test, "run_inference", check_inference_key)
+    args = Namespace(num_warmup=1, num_samples=1, num_chains=1, interval_size=0.95)
+    with debug_key_reuse(True):
+        proportion_test.main(args)
