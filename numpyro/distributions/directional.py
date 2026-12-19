@@ -118,6 +118,9 @@ class VonMises(Distribution):
             ...
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("loc", 0), ("concentration", 0))
+
     arg_constraints = {"loc": constraints.real, "concentration": constraints.positive}
     reparametrized_params = ["loc"]
     support = constraints.circular
@@ -311,6 +314,17 @@ class SineSkewed(Distribution):
     :param jax.numpy.array skewness: skewness of the distribution.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("skewness", 1),)
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return self.base_dist.event_shape
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"skewness": constraints.l1_ball}
     pytree_data_fields = ("base_dist", "skewness")
 
@@ -331,7 +345,9 @@ class SineSkewed(Distribution):
         batch_shape = jnp.broadcast_shapes(base_dist.batch_shape, skewness_shape[:-1])
         event_shape = skewness_shape[-1:]
         self.skewness = jnp.broadcast_to(skewness, batch_shape + event_shape)
-        self.base_dist = base_dist.expand(batch_shape)
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape)).expand(
+            batch_shape
+        )
         super().__init__(batch_shape, event_shape, validate_args=validate_args)
 
     def __repr__(self) -> str:
@@ -478,6 +494,15 @@ class SineBivariateVonMises(Distribution):
     :param np.ndarray weighted_correlation: set correlation to weighted_corr * sqrt(phi_conc*psi_conc)
         to avoid bimodality (see note). The `weighted_correlation` should be in [-1,1].
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (
+        ("phi_loc", 0),
+        ("psi_loc", 0),
+        ("phi_concentration", 0),
+        ("psi_concentration", 0),
+        ("correlation", 0),
+    )
 
     arg_constraints = {
         "phi_loc": constraints.circular,
@@ -752,6 +777,12 @@ class ProjectedNormal(Distribution):
         Modeling and Bayesian Inference"
         https://doi.org/10.1214/16-BA1031
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("concentration", 1),)
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.concentration)[-1:]
 
     arg_constraints = {"concentration": constraints.real_vector}
     reparametrized_params = ["concentration"]

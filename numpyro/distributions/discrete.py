@@ -48,12 +48,25 @@ from numpyro.distributions.util import (
     categorical,
     clamp_probs,
     lazy_property,
+    log1mexp,
     multinomial,
     promote_shapes,
     promote_to_inexact,
     validate_sample,
 )
 from numpyro.util import is_prng_key, not_jax_tracer
+
+
+def _multinomial_total_count_max(
+    total_count: ArrayLike, total_count_max: Optional[int]
+) -> Optional[int]:
+    # Preserve a static sampler allocation bound before promoting numeric counts
+    # to array leaves. Traced counts remain usable for moments and log_prob.
+    if total_count_max is None and isinstance(
+        total_count, (int, float, np.ndarray, np.number)
+    ):
+        return int(np.max(total_count)) if np.size(total_count) else 0
+    return total_count_max
 
 
 def _to_probs_bernoulli(logits: ArrayLike) -> Array:
@@ -101,6 +114,9 @@ class BernoulliProbs(Distribution):
     :math:`k` represents the observed binary outcome (:attr:`value`).
     The support domain is :math:`k \in \{0, 1\}`.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("probs", 0),)
 
     arg_constraints = {"probs": constraints.unit_interval}
     support = constraints.boolean
@@ -259,6 +275,9 @@ class BernoulliLogits(Distribution):
     Where :math:`\alpha = \text{logits}` is the log-odds parameter and
     :math:`\sigma(\alpha) = 1/(1 + \exp{(-\alpha)})` is the sigmoid function.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("logits", 0),)
 
     arg_constraints = {"logits": constraints.extended_real}
 
@@ -451,6 +470,9 @@ class BinomialProbs(Distribution):
     :math:`k` is the observed count of successes (:attr:`value`).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("probs", 0), ("total_count", 0))
+
     arg_constraints = {
         "probs": constraints.unit_interval,
         "total_count": constraints.nonnegative_integer,
@@ -597,6 +619,9 @@ class BinomialLogits(Distribution):
     Where :math:`\alpha = \text{logits}` and
     :math:`\sigma(\alpha) = 1/(1 + \exp(-\alpha))`.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("logits", 0), ("total_count", 0))
 
     arg_constraints = {
         "logits": constraints.extended_real,
@@ -765,6 +790,9 @@ class CategoricalProbs(Distribution):
     (:attr:`value`). The support domain is :math:`k \in \{0, 1, \dots, K-1\}`.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("probs", 1),)
+
     arg_constraints = {"probs": constraints.simplex}
     has_enumerate_support = True
 
@@ -900,6 +928,9 @@ class CategoricalLogits(Distribution):
     is the observed category index (:attr:`value`). The support domain is
     :math:`k \in \{0, 1, \dots, K-1\}`.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("logits", 1),)
 
     arg_constraints = {"logits": constraints.softmax_logits}
     has_enumerate_support = True
@@ -1089,6 +1120,9 @@ class DiscreteUniform(Distribution):
 
     Where :math:`k` is the observed integer value (:attr:`value`).
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("low", 0), ("high", 0))
 
     arg_constraints = {
         "low": constraints.dependent(is_discrete=True, event_dim=0),
@@ -1303,6 +1337,9 @@ class OrderedLogistic(CategoricalProbs):
         the shape of ``predictor``.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("probs", 1), ("predictor", 0), ("cutpoints", 1))
+
     arg_constraints = {
         "predictor": constraints.real,
         "cutpoints": constraints.ordered_vector,
@@ -1356,12 +1393,18 @@ class MultinomialProbs(Distribution):
     :math:`x_k \in \{0, 1, \dots, n\}` with :math:`\sum_{k=0}^{K-1} x_k = n`.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("probs", 1), ("total_count", 0))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.probs)[-1:]
+
     arg_constraints = {
         "probs": constraints.simplex,
         "total_count": constraints.nonnegative_integer,
     }
-    pytree_data_fields = ("probs",)
-    pytree_aux_fields = ("total_count", "total_count_max")
+    pytree_data_fields = ("probs", "total_count")
+    pytree_aux_fields = ("total_count_max",)
 
     def __init__(
         self,
@@ -1374,12 +1417,16 @@ class MultinomialProbs(Distribution):
         r"""
         :param probs: Category probability vector on the simplex; the trailing
             dimension indexes the :math:`K` categories and must sum to one.
-        :param total_count: Number of trials :math:`n`. If this is a JAX array,
-            it is required to specify `total_count_max`.
+        :param total_count: Number of trials :math:`n`. Sampling with traced counts
+            requires `total_count_max`; moments and log probabilities do not.
         :param total_count_max: The maximum number of trials,
             i.e. `max(total_count)`, used to size the sampler's internal arrays.
+            Inferred at construction for Python and NumPy counts.
         :param validate_args: If True, enforce domain constraints during initialization.
         """
+        self.total_count_max = _multinomial_total_count_max(
+            total_count, total_count_max
+        )
         if jnp.ndim(probs) < 1:
             raise ValueError("`probs` parameter must be at least one-dimensional.")
         batch_shape, event_shape = self.infer_shapes(
@@ -1387,7 +1434,6 @@ class MultinomialProbs(Distribution):
         )
         self.probs = promote_shapes(probs, shape=batch_shape + jnp.shape(probs)[-1:])[0]
         self.total_count = promote_shapes(total_count, shape=batch_shape)[0]
-        self.total_count_max = total_count_max
         super(MultinomialProbs, self).__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
@@ -1512,12 +1558,18 @@ class MultinomialLogits(Distribution):
     :math:`x_k \in \{0, 1, \dots, n\}` with :math:`\sum_{k=0}^{K-1} x_k = n`.
     """
 
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("logits", 1), ("total_count", 0))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.logits)[-1:]
+
     arg_constraints = {
         "logits": constraints.softmax_logits,
         "total_count": constraints.nonnegative_integer,
     }
-    pytree_data_fields = ("logits",)
-    pytree_aux_fields = ("total_count", "total_count_max")
+    pytree_data_fields = ("logits", "total_count")
+    pytree_aux_fields = ("total_count_max",)
 
     def __init__(
         self,
@@ -1532,12 +1584,16 @@ class MultinomialLogits(Distribution):
             categories. Logits are unnormalized and converted to probabilities via
             the softmax function. A :math:`-\infty` entry is a zero-probability
             category; :math:`+\infty` is rejected since the softmax is then undefined.
-        :param total_count: Number of trials :math:`n`. If this is a JAX array,
-            it is required to specify `total_count_max`.
+        :param total_count: Number of trials :math:`n`. Sampling with traced counts
+            requires `total_count_max`; moments and log probabilities do not.
         :param total_count_max: The maximum number of trials,
             i.e. `max(total_count)`, used to size the sampler's internal arrays.
+            Inferred at construction for Python and NumPy counts.
         :param validate_args: If True, enforce domain constraints during initialization.
         """
+        self.total_count_max = _multinomial_total_count_max(
+            total_count, total_count_max
+        )
         logits = promote_to_inexact(logits)
         if jnp.ndim(logits) < 1:
             raise ValueError("`logits` parameter must be at least one-dimensional.")
@@ -1548,7 +1604,6 @@ class MultinomialLogits(Distribution):
             logits, shape=batch_shape + jnp.shape(logits)[-1:]
         )[0]
         self.total_count = promote_shapes(total_count, shape=batch_shape)[0]
-        self.total_count_max = total_count_max
         super(MultinomialLogits, self).__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
@@ -1695,8 +1750,8 @@ def Multinomial(
     respectively (note that the returned classes take ``probs``/``logits``
     *before* ``total_count``).
 
-    :param total_count: number of trials :math:`n`. If this is a JAX array,
-        it is required to specify `total_count_max`.
+    :param total_count: number of trials :math:`n`. Sampling with traced counts
+        requires `total_count_max`; moments and log probabilities do not.
     :param probs: event probabilities :math:`\mathbf{p}`
     :param logits: event log probabilities :math:`\mathbf{z}`
     :param int total_count_max: the maximum number of trials,
@@ -1746,6 +1801,9 @@ class Poisson(Distribution):
     :param bool is_sparse: Whether to assume value is mostly zero when computing
         :meth:`log_prob`, which can speed up computation when data is sparse.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("rate", 0),)
 
     arg_constraints = {"rate": constraints.greater_than_eq(0.0)}
     support = constraints.nonnegative_integer
@@ -1885,6 +1943,14 @@ class ZeroInflatedProbs(Distribution):
         :math:`[0, 1]`.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"gate": constraints.unit_interval}
     pytree_data_fields = ("base_dist", "gate")
 
@@ -1907,9 +1973,9 @@ class ZeroInflatedProbs(Distribution):
                     base_dist.event_shape
                 )
             )
-        # XXX: we might need to promote parameters of base_dist but let's keep
-        # this simplified for now
-        self.base_dist = base_dist.expand(batch_shape)
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape)).expand(
+            batch_shape
+        )
         super(ZeroInflatedProbs, self).__init__(
             batch_shape, validate_args=validate_args
         )
@@ -1973,6 +2039,9 @@ class ZeroInflatedLogits(ZeroInflatedProbs):
     :param numpy.ndarray gate_logits: logits :math:`z` of the structural-zero
         probability.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate_logits", 0), ("gate", 0))
 
     arg_constraints = {"gate_logits": constraints.extended_real}
 
@@ -2084,6 +2153,9 @@ class ZeroInflatedPoisson(ZeroInflatedProbs):
         (default 1).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
+
     arg_constraints = {"gate": constraints.unit_interval, "rate": constraints.positive}
     support = constraints.nonnegative_integer
     pytree_data_fields = ("rate",)
@@ -2151,6 +2223,14 @@ class HurdleProbs(Distribution):
        data models. *Journal of Econometrics*, 33(3), 341-365.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
+
+    def _infer_batch_shape(self) -> tuple[int, ...]:
+        return lax.broadcast_shapes(
+            Distribution._infer_batch_shape(self), self.base_dist.batch_shape
+        )
+
     arg_constraints = {"gate": constraints.unit_interval}
     pytree_data_fields = ("base_dist", "gate")
     pytree_aux_fields = ("_is_discrete",)
@@ -2171,7 +2251,9 @@ class HurdleProbs(Distribution):
                     base_dist.event_shape
                 )
             )
-        self.base_dist = base_dist.expand(batch_shape)
+        self.base_dist = base_dist._with_batch_ndims(len(batch_shape)).expand(
+            batch_shape
+        )
         support = base_dist.support
         assert support is not None
         self._is_discrete = support.is_discrete
@@ -2191,7 +2273,7 @@ class HurdleProbs(Distribution):
         log_p0 = jnp.asarray(
             self.base_dist.log_prob(jnp.zeros((), dtype=jnp.result_type(int)))
         )
-        return jax.nn.log1mexp(-log_p0)
+        return log1mexp(log_p0)
 
     def _log_gate(self) -> Array:
         return jnp.log(self.gate)
@@ -2296,6 +2378,9 @@ class HurdleLogits(HurdleProbs):
     2. Mullahy, J. (1986). Specification and testing of some modified count
        data models. *Journal of Econometrics*, 33(3), 341-365.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate_logits", 0), ("gate", 0))
 
     arg_constraints = {"gate_logits": constraints.extended_real}
     pytree_data_fields = ("base_dist", "gate_logits")
@@ -2405,6 +2490,9 @@ class HurdlePoisson(HurdleProbs):
        *Econometrica*, 39(5), 829-844.
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("gate", 0),)
+
     arg_constraints = {"gate": constraints.unit_interval, "rate": constraints.positive}
     support = constraints.nonnegative_integer
     pytree_data_fields = ("rate",)
@@ -2441,6 +2529,9 @@ class GeometricProbs(Distribution):
         ``None``.
     :type validate_args: bool, optional
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("probs", 0),)
 
     arg_constraints = {"probs": constraints.unit_interval}
     support = constraints.nonnegative_integer
@@ -2552,6 +2643,9 @@ class GeometricLogits(Distribution):
         ``None``.
     :type validate_args: bool, optional
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("logits", 0),)
 
     # -inf is p = 0, which has no normalizer.
     arg_constraints = {"logits": constraints.greater_than(-float("inf"))}

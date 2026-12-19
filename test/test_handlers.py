@@ -990,6 +990,7 @@ def test_handlers_with_string_valued_distribution():
     )
     assert_allclose(ld, expected, rtol=1e-6)
 
-    d = dist.Delta(np.array("A"))
-    assert d.sample(random.PRNGKey(0)) == "A"
-    assert_allclose(d.log_prob(np.array("A")), 0.0)
+    for value in (np.array("A"), "A"):
+        d = dist.Delta(value)
+        assert d.sample(random.PRNGKey(0)) is value
+        assert_allclose(d.log_prob(value), 0.0)
