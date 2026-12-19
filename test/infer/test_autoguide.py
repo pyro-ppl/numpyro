@@ -1226,6 +1226,29 @@ def test_autoguidelist_sample_posterior_with_sample_shape(
         assert trace["x2"]["value"].shape == sample_shape + shape
 
 
+@pytest.mark.parametrize("auto_class", [AutoDiagonalNormal, AutoNormal])
+def test_autoguidelist_sample_posterior_uses_independent_keys(auto_class):
+    def model():
+        numpyro.sample("x", dist.Normal())
+        numpyro.sample("y", dist.Normal())
+
+    guide = AutoGuideList(model)
+    for name in ["x", "y"]:
+        guide.append(
+            auto_class(
+                handlers.block(model, expose=[name]),
+                prefix=f"{name}_auto",
+                init_loc_fn=init_to_feasible,
+            )
+        )
+    svi = SVI(model, guide, optim.Adam(0.01), Trace_ELBO())
+    params = svi.get_params(svi.init(random.key(0)))
+
+    samples = guide.sample_posterior(random.key(1), params, sample_shape=(8,))
+
+    assert not jnp.array_equal(samples["x"], samples["y"])
+
+
 @pytest.mark.parametrize("use_global_dais_params", [True, False])
 def test_dais_vae(use_global_dais_params):
     def model():

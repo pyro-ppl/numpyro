@@ -342,10 +342,10 @@ class AutoGuideList(AutoGuide):
 
     def sample_posterior(self, rng_key, params, *args, sample_shape=(), **kwargs):
         result = {}
-        for part in self._guides:
+        for part, key in zip(self._guides, random.split(rng_key, len(self._guides))):
             result.update(
                 part.sample_posterior(
-                    rng_key, params, *args, sample_shape=sample_shape, **kwargs
+                    key, params, *args, sample_shape=sample_shape, **kwargs
                 )
             )
         return result
