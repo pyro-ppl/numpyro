@@ -68,6 +68,7 @@ EXAMPLES = [
     "stein_dmm.py --max-iter 5 --subsample-size 5 --gru-dim 10",
     "stein_bnn.py --max-iter 10 --subsample-size 10",
     "stochastic_volatility.py --num-samples 100 --num-warmup 100",
+    "thompson_sampling.py --num-random 2 --num-samples 3 --num-step 5",
     "toy_mixture_model_discrete_enumeration.py  --num-steps=1",
     "ucbadmit.py --num-chains 2",
     "vae.py -n 1",

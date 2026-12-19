@@ -95,7 +95,7 @@ class GP:
             Y=Y,
         )
 
-        params, _ = svi.run(rng_key, n_step)
+        params = svi.run(rng_key, n_step).params
 
         # get kernel parameters from guide with proper names
         self.kernel_params = svi.guide.median(params)
@@ -188,9 +188,10 @@ class ThompsonSamplingGP:
             )
 
             # define dummy values for sample, mean and std to avoid errors when returning them
-            posterior_sample = np.array([np.mean(self.y)] * self.grid_resolution)
-            posterior_mean = np.array([np.mean(self.y)] * self.grid_resolution)
-            posterior_std = np.array([0] * self.grid_resolution)
+            mean = np.mean(self.y) if self.y.size else 0.0
+            posterior_sample = np.full_like(self.X_grid, mean)
+            posterior_mean = np.full_like(self.X_grid, mean)
+            posterior_std = np.zeros_like(self.X_grid)
 
         # if we do, we fit the GP and choose the next point based on the posterior draw minimum
         else:
@@ -236,6 +237,7 @@ def main(args):
     fig, axes = plt.subplots(
         args.num_samples - args.num_random, 1, figsize=(6, 12), sharex=True, sharey=True
     )
+    axes = np.atleast_1d(axes)
     for i in range(args.num_samples):
         (
             X,
