@@ -177,13 +177,32 @@ def test_summary_median_matches_numpy(num_draws):
     assert_allclose(stats["median"], np.median(x.reshape(-1, 3), axis=0))
 
 
-def test_summary_median_propagates_nan():
-    x = np.random.RandomState(0).randn(2, 100, 3)
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_summary_propagates_nan(weighted, dtype):
+    x = np.random.RandomState(0).randn(2, 100, 3).astype(dtype)
     x[0, 5, 1] = np.nan
-    stats = summary({"x": x})["x"]
-    assert np.isnan(stats["median"][1])
-    assert not np.isnan(stats["median"][[0, 2]]).any()
-    assert np.isnan(stats["n_eff"][1])
+    log_weights = np.random.RandomState(1).randn(*x.shape[:2]) if weighted else None
+    stats = summary({"x": x}, log_weights=log_weights)["x"]
+    for key in ["mean", "std", "median", "5.0%", "95.0%"]:
+        assert stats[key].dtype == dtype, key
+        assert np.isnan(stats[key][1]), key
+        assert not np.isnan(stats[key][[0, 2]]).any(), key
+    if not weighted:
+        assert np.isnan(stats["n_eff"][1])
+
+
+@pytest.mark.parametrize("prob", [0.5, 0.9, 1.0])
+def test_hpdi_propagates_nan(prob):
+    x = np.random.RandomState(0).randn(50, 3)
+    x[7, 1] = np.nan
+    interval = hpdi(x, prob=prob, axis=0)
+    assert np.isnan(interval[:, 1]).all()
+    assert not np.isnan(interval[:, [0, 2]]).any()
+
+    interval_axis1 = hpdi(x.T, prob=prob, axis=1)
+    assert np.isnan(interval_axis1[1, :]).all()
+    assert not np.isnan(interval_axis1[[0, 2], :]).any()
 
 
 @pytest.mark.parametrize("prob_true", [0.3, 0.8])

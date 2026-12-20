@@ -292,6 +292,11 @@ def _hpdi_of_sorted(sorted_x: NDArray, prob: float) -> tuple[NDArray, NDArray]:
     index_end = index_start + index_length
     hpd_left = np.take_along_axis(sorted_x, index_start[None, ...], axis=0)
     hpd_right = np.take_along_axis(sorted_x, index_end[None, ...], axis=0)
+    has_nan = np.isnan(sorted_x[-1:])
+    if np.any(has_nan):
+        nan = sorted_x.dtype.type(np.nan)
+        hpd_left = np.where(has_nan, nan, hpd_left)
+        hpd_right = np.where(has_nan, nan, hpd_right)
     return hpd_left, hpd_right
 
 
@@ -360,9 +365,13 @@ def _weighted_stats(
             hpd[:, k] = xs[support[0]], xs[support[-1]]
 
     sample_shape = x.shape[1:]
+    has_nan = np.isnan(sorted_x[-1].reshape(sample_shape))
     median = median.reshape(sample_shape)
-    median = np.where(np.isnan(sorted_x[-1].reshape(sample_shape)), np.nan, median)
-    return mean, std, median, hpd.reshape((2,) + sample_shape)
+    hpd = hpd.reshape((2,) + sample_shape)
+    if np.any(has_nan):
+        median = np.where(has_nan, dtype.type(np.nan), median)
+        hpd = np.where(has_nan[None, ...], hpd.dtype.type(np.nan), hpd)
+    return mean, std, median, hpd
 
 
 def summary(
