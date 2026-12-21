@@ -3418,7 +3418,11 @@ class MultivariateNormal(Distribution):
 
 
 def _is_sparse(A):
-    from scipy import sparse
+    # scipy is optional since jax 0.12.2; without it, A cannot be a scipy sparse matrix.
+    try:
+        from scipy import sparse
+    except ImportError:
+        return False
 
     return sparse.issparse(A)
 
