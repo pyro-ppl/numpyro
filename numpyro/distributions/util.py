@@ -596,12 +596,14 @@ def _cdf_within_support(
     high = getattr(support, "upper_bound", None)
     below = jnp.less_equal(value, low)
     above = jnp.greater_equal(value, jnp.inf if high is None else high)
-    if safe_value is None:
-        # Strictly interior points, matching feasible_like of greater_than and interval.
-        safe_value = low + 1 if high is None else (low + high) / 2
+    # Strictly interior points, matching feasible_like of greater_than and interval.
+    interior: ArrayLike = (
+        (low + 1 if high is None else (low + high) / 2)
+        if safe_value is None
+        else safe_value
+    )
     # The substitute only picks where cdf_fn is evaluated, so it carries no gradient.
-    safe_value = lax.stop_gradient(safe_value)
-    cdf = cdf_fn(jnp.where(below | above, safe_value, value))
+    cdf = cdf_fn(jnp.where(below | above, lax.stop_gradient(interior), value))
     return jnp.where(below, 0.0, jnp.where(above, 1.0, cdf))
 
 

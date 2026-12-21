@@ -1851,11 +1851,7 @@ class DoublyTruncatedPowerLaw(Distribution):
 
             return primal_out, tangent_out
 
-        return _cdf_within_support(
-            lambda x: f(x, self.alpha, self.low, self.high),
-            value,
-            self.support,
-        )
+        return f(value, self.alpha, self.low, self.high)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function for :math:`0 \leq q \leq 1`.

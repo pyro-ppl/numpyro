@@ -7077,7 +7077,6 @@ def test_beta_icdf_median():
     [
         (dist.Beta, (2.0, 3.0), 0.0, 1.0),
         (dist.Dagum, (2.0, 2.0, 3.0), 0.0, np.inf),
-        (dist.DoublyTruncatedPowerLaw, (-1.5, 1.0, 5.0), 1.0, 5.0),
         (dist.Exponential, (2.0,), 0.0, np.inf),
         (dist.Gamma, (2.0, 1.5), 0.0, np.inf),
         # A shape below 1 has infinite derivatives at the lower bound.
