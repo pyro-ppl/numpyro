@@ -854,3 +854,15 @@ def test_init_to_value_without_values():
     info = initialize_model(random.key(0), model, init_strategy=partial(init_to_value))
     # no values given: defers to init_to_uniform(radius=2) in unconstrained space
     assert jnp.abs(info.param_info.z["x"]) < 2
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("batch_shape", [(0,), (0, 3)])
+def test_predictive_empty_batch(parallel, batch_shape):
+    def model():
+        m = numpyro.sample("m", dist.Normal())
+        numpyro.sample("y", dist.Normal(m))
+
+    samples = {"m": jnp.zeros(batch_shape)}
+    pred = Predictive(model, samples, parallel=parallel)(random.key(0))
+    assert pred["y"].shape == batch_shape

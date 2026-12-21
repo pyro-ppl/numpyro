@@ -1020,7 +1020,7 @@ def _predictive(
 
     num_samples = int(np.prod(batch_shape))
     key_shape = rng_key.shape
-    if num_samples > 1:
+    if num_samples != 1:
         rng_key = random.split(rng_key, num_samples)
     rng_key = rng_key.reshape(batch_shape + key_shape)
     chunk_size = num_samples if parallel else 1
