@@ -19,6 +19,7 @@ from numpyro.distributions.discrete import (
     MultinomialProbs,
     Poisson,
     ZeroInflatedDistribution,
+    _multinomial_total_count_max,
 )
 from numpyro.distributions.distribution import Distribution
 from numpyro.distributions.util import (
@@ -62,6 +63,9 @@ class BetaBinomial(Distribution):
         Beta distribution.
     :param numpy.ndarray total_count: number of Bernoulli trials.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration1", 0), ("concentration0", 0), ("total_count", 0))
 
     arg_constraints = {
         "concentration1": constraints.positive,
@@ -206,6 +210,9 @@ class BetaNegativeBinomial(Distribution):
     [2] https://mc-stan.org/docs/functions-reference/unbounded_discrete_distributions.html#beta-neg-binomial
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration1", 0), ("concentration0", 0), ("n", 0))
+
     arg_constraints = {
         "concentration1": constraints.positive,
         "concentration0": constraints.positive,
@@ -346,15 +353,23 @@ class DirichletMultinomial(Distribution):
     :param numpy.ndarray concentration: concentration parameter (alpha) for the
         Dirichlet distribution.
     :param numpy.ndarray total_count: number of Categorical trials.
-    :param int total_count_max: the maximum number of trials, i.e. `max(total_count)`
+    :param int total_count_max: the maximum number of trials, i.e. `max(total_count)`.
+        Required for sampling with traced counts, and inferred at construction
+        for Python and NumPy counts. Moments and log probabilities do not need it.
     """
+
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
+    _shape_params = (("concentration", 1), ("total_count", 0))
+
+    def _infer_event_shape(self) -> tuple[int, ...]:
+        return jnp.shape(self.concentration)[-1:]
 
     arg_constraints = {
         "concentration": constraints.independent(constraints.positive, 1),
         "total_count": constraints.nonnegative_integer,
     }
-    pytree_data_fields = ("concentration", "_dirichlet")
-    pytree_aux_fields = ("total_count", "total_count_max")
+    pytree_data_fields = ("concentration", "total_count", "_dirichlet")
+    pytree_aux_fields = ("total_count_max",)
 
     def __init__(
         self,
@@ -364,6 +379,9 @@ class DirichletMultinomial(Distribution):
         total_count_max: Optional[int] = None,
         validate_args: Optional[bool] = None,
     ):
+        self.total_count_max = _multinomial_total_count_max(
+            total_count, total_count_max
+        )
         if jnp.ndim(concentration) < 1:
             raise ValueError(
                 "`concentration` parameter must be at least one-dimensional."
@@ -375,7 +393,6 @@ class DirichletMultinomial(Distribution):
         concentration_shape = batch_shape + jnp.shape(concentration)[-1:]
         (self.concentration,) = promote_shapes(concentration, shape=concentration_shape)
         (self.total_count,) = promote_shapes(total_count, shape=batch_shape)
-        self.total_count_max = total_count_max
         concentration = jnp.broadcast_to(self.concentration, concentration_shape)
         self._dirichlet = Dirichlet(concentration)
         super().__init__(
@@ -504,6 +521,9 @@ class GammaPoisson(Distribution):
     :param numpy.ndarray concentration: shape parameter (alpha) of the Gamma distribution.
     :param numpy.ndarray rate: rate parameter (rate) for the Gamma distribution.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
 
     arg_constraints = {
         "concentration": constraints.positive,
@@ -686,6 +706,9 @@ class NegativeBinomialProbs(GammaPoisson):
     :param probs: Probability of success for each trial (:math:`p`).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
+
     arg_constraints = {
         "total_count": constraints.positive,
         "probs": constraints.unit_interval,
@@ -715,6 +738,9 @@ class NegativeBinomialLogits(GammaPoisson):
     :param logits: Log-odds parameter (:math:`\ln \frac{p}{1-p}`) in
         :math:`[-\infty, \infty)`; :math:`-\infty` puts all mass at zero.
     """
+
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
 
     arg_constraints = {
         "total_count": constraints.positive,
@@ -773,6 +799,9 @@ class NegativeBinomial2(GammaPoisson):
     :param numpy.ndarray concentration: concentration parameter (:math:`\alpha`).
     """
 
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
+
     arg_constraints = {
         "mean": constraints.nonnegative,
         "concentration": constraints.positive,
@@ -792,6 +821,8 @@ class NegativeBinomial2(GammaPoisson):
 
 
 class _HurdleNegativeBinomial2(NegativeBinomial2):
+    _pytree_derived_shapes = ("batch_shape",)
+    _shape_params = (("concentration", 0), ("rate", 0))
     arg_constraints = {
         **NegativeBinomial2.arg_constraints,
         "mean": constraints.positive,

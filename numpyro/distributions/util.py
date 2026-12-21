@@ -370,6 +370,13 @@ def promote_to_inexact(value: ArrayLike) -> ArrayLike:
         return jnp.asarray(value).astype(dtype)
 
 
+def _shape(value):
+    """Read canonical parameter metadata without converting Python scalars."""
+    if isinstance(value, (bool, int, float, complex, str, bytes)):
+        return ()
+    return value.shape
+
+
 def promote_shapes(*args, shape=(), return_shapes: bool = False):
     """
     Promote the shapes of arrays so they have the same number of dimensions and are

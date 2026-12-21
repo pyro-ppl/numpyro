@@ -256,6 +256,7 @@ class MixtureSameFamily(_MixtureBase):
 
     pytree_data_fields = ("_mixing_distribution", "_component_distribution")
     pytree_aux_fields = ("_mixture_size",)
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
 
     def __init__(
         self,
@@ -284,18 +285,31 @@ class MixtureSameFamily(_MixtureBase):
             f"(size={component_distribution.batch_shape[-1]}) "
             f"needs to correspond to the mixture_size={mixture_size}!"
         )
-        self._mixing_distribution = mixing_distribution
-        self._component_distribution = component_distribution
         self._mixture_size = mixture_size
         batch_shape = lax.broadcast_shapes(
             mixing_distribution.batch_shape,
             component_distribution.batch_shape[:-1],  # Without probabilities
+        )
+        self._mixing_distribution = mixing_distribution._with_batch_ndims(
+            len(batch_shape)
+        )
+        self._component_distribution = component_distribution._with_batch_ndims(
+            len(batch_shape) + 1
         )
         super().__init__(
             batch_shape=batch_shape,
             event_shape=component_distribution.event_shape,
             validate_args=validate_args,
         )
+
+    def _infer_batch_shape(self):
+        return lax.broadcast_shapes(
+            self.mixing_distribution.batch_shape,
+            self.component_distribution.batch_shape[:-1],
+        )
+
+    def _infer_event_shape(self):
+        return self.component_distribution.event_shape
 
     @property
     def component_distribution(self) -> Distribution:
@@ -444,6 +458,7 @@ class MixtureGeneral(_MixtureBase):
         "_support",
     )
     pytree_aux_fields = ("_mixture_size",)
+    _pytree_derived_shapes = ("batch_shape", "event_shape")
 
     def __init__(
         self,
@@ -491,9 +506,6 @@ class MixtureGeneral(_MixtureBase):
                 "support must be a Constraint object"
             )
 
-        self._mixing_distribution = mixing_distribution
-        self._component_distributions = component_distributions
-
         batch_shape = lax.broadcast_shapes(
             mixing_distribution.batch_shape,
             *(d.batch_shape for d in component_distributions),
@@ -505,11 +517,29 @@ class MixtureGeneral(_MixtureBase):
                     "All component distributions must have the same event shape"
                 )
 
+        self._mixing_distribution = mixing_distribution._with_batch_ndims(
+            len(batch_shape)
+        )
+        self._component_distributions = [
+            d._with_batch_ndims(len(batch_shape)) for d in component_distributions
+        ]
+        if support is not None:
+            self._support = support._with_shape(batch_shape + event_shape)
+
         super().__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
             validate_args=validate_args,
         )
+
+    def _infer_batch_shape(self):
+        return lax.broadcast_shapes(
+            self.mixing_distribution.batch_shape,
+            *(d.batch_shape for d in self.component_distributions),
+        )
+
+    def _infer_event_shape(self):
+        return self.component_distributions[0].event_shape
 
     @property
     def component_distributions(self) -> list[Distribution]:
