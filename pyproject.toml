@@ -28,8 +28,8 @@ dependencies = [
 ]
 
 [project.urls]
-Changelog = "https://github.com/pyro-ppl/numpyro/blob/main/CHANGELOG.md"
-Discussion = "https://github.com/pyro-ppl/numpyro/discussions"
+Changelog = "https://github.com/pyro-ppl/numpyro/releases"
+Discussion = "https://forum.pyro.ai"
 Homepage = "https://github.com/pyro-ppl/numpyro"
 Issues = "https://github.com/pyro-ppl/numpyro/issues"
 

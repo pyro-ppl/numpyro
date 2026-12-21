@@ -20,7 +20,7 @@ def _clamp_preserve_gradients(x: ArrayLike, min: ArrayLike, max: ArrayLike) -> A
     return x + lax.stop_gradient(jnp.clip(x, min, max) - x)
 
 
-# adapted from https://github.com/pyro-ppl/pyro/blob/dev/pyro/distributions/transforms/iaf.py
+# adapted from https://github.com/pyro-ppl/pyro/blob/dev/pyro/distributions/transforms/affine_autoregressive.py
 class InverseAutoregressiveTransform(Transform[NumLike]):
     """
     An implementation of Inverse Autoregressive Flow, using Eq (10) from Kingma et al., 2016,
