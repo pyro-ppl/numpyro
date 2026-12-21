@@ -1964,8 +1964,8 @@ def test_doubly_truncated_power_law_cdf_high_gradient(alpha, jit, batched_high):
     assert_allclose(actual_grad(high), expected_grad, rtol=3e-3, atol=1e-4)
 
 
-@pytest.mark.parametrize("alpha", [0.0, 0.7, 2.0])
-def test_doubly_truncated_power_law_cdf_zero_low(alpha):
+@pytest.mark.parametrize("alpha", [-0.5, 0.0, 0.7, 2.0])
+def test_doubly_truncated_power_law_zero_low(alpha):
     high = 5.0
     value = np.array([0.0, 1.0, 2.0, 5.0])
     d = dist.DoublyTruncatedPowerLaw(alpha, 0.0, high)
@@ -2005,14 +2005,39 @@ def test_doubly_truncated_power_law_cdf_zero_low(alpha):
         icdf_grad, -np.log(q) / (1.0 + alpha) ** 2 * expected_icdf, rtol=1e-5
     )
 
+    # second derivatives in alpha at low = 0, as used by AutoLaplaceApproximation
+    def hessian(method, value):
+        return jax.hessian(
+            lambda a: getattr(dist.DoublyTruncatedPowerLaw(a, 0.0, high), method)(value)
+        )(alpha)
 
-@pytest.mark.parametrize("alpha", [-1.0, -1.5, 0.7])
+    one_more_alpha = 1.0 + alpha
+    assert_allclose(hessian("log_prob", inside), -1.0 / one_more_alpha**2, rtol=1e-4)
+    assert_allclose(
+        hessian("cdf", inside), ratio**one_more_alpha * np.log(ratio) ** 2, rtol=1e-4
+    )
+    assert_allclose(
+        hessian("icdf", q),
+        expected_icdf
+        * (2.0 * np.log(q) / one_more_alpha**3 + np.log(q) ** 2 / one_more_alpha**4),
+        rtol=1e-4,
+    )
+
+
+@pytest.mark.parametrize(
+    "alpha, low", [(-1.0, 1.0), (-1.5, 1.0), (0.7, 1.0), (-0.5, 0.0)]
+)
 @pytest.mark.parametrize("value", [-1.0, 0.0, 0.5, 6.0])
-def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, value):
+def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, low, value):
+    high = 5.0
+    if low <= value <= high:
+        pytest.skip("value is inside the support")
+
     def fn(value, alpha, low, high):
         return dist.DoublyTruncatedPowerLaw(alpha, low, high).cdf(value)
 
-    grads = jax.grad(fn, argnums=(0, 1, 2, 3))(value, alpha, 1.0, 5.0)
+    assert fn(value, alpha, low, high) == (value > high)
+    grads = jax.grad(fn, argnums=(0, 1, 2, 3))(value, alpha, low, high)
     assert_allclose(grads, np.zeros(4))
 
 
