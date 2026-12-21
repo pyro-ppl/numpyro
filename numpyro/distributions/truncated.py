@@ -9,7 +9,7 @@ import jax
 from jax import Array, lax
 import jax.numpy as jnp
 import jax.random as random
-from jax.scipy.special import gammainc, gammaincc, logsumexp
+from jax.scipy.special import gammainc, gammaincc, logsumexp, xlogy
 from jax.typing import ArrayLike
 
 from numpyro._typing import NumLike
@@ -1635,9 +1635,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
                 # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
-                low_pow_log_low = jnp.where(
-                    low_pow_one_more_alpha > 0, low_pow_one_more_alpha * log_low, 0.0
-                )
+                low_pow_log_low = xlogy(low_pow_one_more_alpha, low)
                 return jnp.reciprocal(one_more_alpha) + (
                     low_pow_log_low - high_pow_one_more_alpha * log_high
                 ) / (high_pow_one_more_alpha - low_pow_one_more_alpha)
@@ -1739,6 +1737,12 @@ class DoublyTruncatedPowerLaw(Distribution):
             x, alpha, low, high = primals
             x_t, alpha_t, low_t, high_t = tangents
 
+            # The cdf is constant (0 or 1) outside of the support, so its tangent
+            # is masked below. Evaluate the coefficients at `high` there to keep
+            # `log(x)` finite for `x <= 0`.
+            in_support = jnp.logical_and(x >= low, x <= high)
+            x = jnp.where(in_support, x, high)
+
             log_low = jnp.log(low)
             log_high = jnp.log(high)
             log_x = jnp.log(x)
@@ -1763,12 +1767,8 @@ class DoublyTruncatedPowerLaw(Distribution):
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
                 x_pow_one_more_alpha = jnp.power(x, one_more_alpha)
                 # t^(1 + alpha) * log(t) -> 0 as t -> 0 for alpha > -1
-                low_pow_log_low = jnp.where(
-                    low_pow_one_more_alpha > 0, low_pow_one_more_alpha * log_low, 0.0
-                )
-                x_pow_log_x = jnp.where(
-                    x_pow_one_more_alpha > 0, x_pow_one_more_alpha * log_x, 0.0
-                )
+                low_pow_log_low = xlogy(low_pow_one_more_alpha, low)
+                x_pow_log_x = xlogy(x_pow_one_more_alpha, x)
                 term1 = (x_pow_log_x - low_pow_log_low) / (
                     high_pow_one_more_alpha - low_pow_one_more_alpha
                 )
@@ -1812,28 +1812,36 @@ class DoublyTruncatedPowerLaw(Distribution):
                 return -(log_x - log_low) / (jnp.square(log_high - log_low) * high)
 
             # Including approximation for alpha = -1
-            tangent_out = (
-                jnp.where(neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()) * x_t
-                + jnp.where(
-                    neq_neg1_mask,
-                    alpha_neq_neg1(neq_neg1_alpha),
-                    (
-                        alpha_neq_neg1(alpha - delta_eq_neg1)
-                        + alpha_neq_neg1(alpha + delta_eq_neg1)
-                    )
-                    * 0.5,
-                )
-                * alpha_t
-                + jnp.where(neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1())
-                * low_t
-                + jnp.where(
-                    neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
-                )
-                * high_t
+            x_tangent = jnp.where(
+                neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()
             )
-            # The cdf is constant (0 or 1) outside of the support
-            in_support = jnp.logical_and(x >= low, x <= high)
-            tangent_out = jnp.where(in_support, tangent_out, 0.0)
+            alpha_tangent = jnp.where(
+                neq_neg1_mask,
+                alpha_neq_neg1(neq_neg1_alpha),
+                (
+                    alpha_neq_neg1(alpha - delta_eq_neg1)
+                    + alpha_neq_neg1(alpha + delta_eq_neg1)
+                )
+                * 0.5,
+            )
+            low_tangent = jnp.where(
+                neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1()
+            )
+            high_tangent = jnp.where(
+                neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
+            )
+
+            # Mask the coefficients rather than their sum: a coefficient can be
+            # infinite (e.g. the one of `low` at `low = 0`), and inf * 0 is NaN.
+            def mask(coefficient: Array) -> Array:
+                return jnp.where(in_support, coefficient, 0.0)
+
+            tangent_out = (
+                mask(x_tangent) * x_t
+                + mask(alpha_tangent) * alpha_t
+                + mask(low_tangent) * low_t
+                + mask(high_tangent) * high_t
+            )
 
             return primal_out, tangent_out
 
@@ -1871,7 +1879,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 )
 
             def icdf_alpha_eq_neg1() -> Array:
-                return jnp.power(high / low, q) * low
+                return jnp.power(jnp.divide(high, low), q) * low
 
             icdf_val = jnp.where(
                 neq_neg1_mask,
@@ -1920,13 +1928,11 @@ class DoublyTruncatedPowerLaw(Distribution):
                     high_pow_one_more_alpha - low_pow_one_more_alpha
                 )
                 term1 = jnp.power(factor0, jnp.reciprocal(one_more_alpha))
+                # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
+                low_pow_log_low = xlogy(low_pow_one_more_alpha, low)
                 term2 = (
-                    low_pow_one_more_alpha * log_low
-                    + x
-                    * (
-                        high_pow_one_more_alpha * log_high
-                        - low_pow_one_more_alpha * log_low
-                    )
+                    low_pow_log_low
+                    + x * (high_pow_one_more_alpha * log_high - low_pow_log_low)
                 ) / (one_more_alpha * factor0)
                 term3 = jnp.log(factor0) / jnp.square(one_more_alpha)
                 return term1 * (term2 - term3)

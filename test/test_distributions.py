@@ -1984,9 +1984,30 @@ def test_doubly_truncated_power_law_cdf_zero_low(alpha):
     )
     assert_allclose(grads, expected, rtol=1e-5)
 
+    # the alpha gradient of log_prob was also NaN at low = 0
+    log_prob_grad = jax.grad(
+        lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).log_prob(inside)
+    )(alpha)
+    assert_allclose(
+        log_prob_grad, np.log(inside) + 1.0 / (1.0 + alpha) - np.log(high), rtol=1e-5
+    )
+
+    # icdf (and hence sample) at low = 0
+    q = 0.4
+    expected_icdf = high * q ** (1.0 / (1.0 + alpha))
+    assert_allclose(d.icdf(q), expected_icdf, rtol=1e-6)
+    sample = d.sample(random.key(0), (10,))
+    assert np.all((sample >= 0.0) & (sample <= high))
+    icdf_grad = jax.grad(lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).icdf(q))(
+        alpha
+    )
+    assert_allclose(
+        icdf_grad, -np.log(q) / (1.0 + alpha) ** 2 * expected_icdf, rtol=1e-5
+    )
+
 
 @pytest.mark.parametrize("alpha", [-1.0, -1.5, 0.7])
-@pytest.mark.parametrize("value", [0.5, 6.0])
+@pytest.mark.parametrize("value", [-1.0, 0.0, 0.5, 6.0])
 def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, value):
     def fn(value, alpha, low, high):
         return dist.DoublyTruncatedPowerLaw(alpha, low, high).cdf(value)
