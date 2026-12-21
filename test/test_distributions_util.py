@@ -405,6 +405,36 @@ def test_safe_normalize(dim):
     assert_allclose((x * x).sum(-1), jnp.ones(x.shape[:-1]), rtol=1e-6)
 
 
+@pytest.mark.parametrize("p", [1.0, 2.0, 3.0])
+def test_safe_normalize_zero_grad_and_extreme_scales(p):
+    z0 = jnp.zeros(3)
+    jac_rev = jax.jacrev(lambda z: safe_normalize(z, p=p))(z0)
+    jac_fwd = jax.jacfwd(lambda z: safe_normalize(z, p=p))(z0)
+    assert jnp.all(jnp.isfinite(jac_rev))
+    assert jnp.all(jnp.isfinite(jac_fwd))
+    assert_allclose(jac_rev, jnp.zeros((3, 3)))
+    assert_allclose(jac_fwd, jnp.zeros((3, 3)))
+
+    pn_grad = grad(lambda c: dist.ProjectedNormal(c).mean.sum())(z0)
+    assert jnp.all(jnp.isfinite(pn_grad))
+
+    check_grads(
+        lambda z: safe_normalize(z, p=p),
+        (jnp.array([0.4, -0.7, 0.7]),),
+        order=2,
+        rtol=1e-2,
+        atol=1e-2,
+    )
+
+    for scale in [1e-25, 1e25]:
+        v = jnp.array([3.0 * scale, -4.0 * scale, 0.0], dtype=jnp.float32)
+        u = safe_normalize(v, p=p)
+        norm_p = jnp.linalg.norm(u, ord=p)
+        assert_allclose(norm_p, 1.0, rtol=1e-5)
+        g = jax.jacrev(lambda z: safe_normalize(z, p=p))(v)
+        assert jnp.all(jnp.isfinite(g))
+
+
 @pytest.mark.parametrize(
     "matrix_shape, diag_shape",
     [
