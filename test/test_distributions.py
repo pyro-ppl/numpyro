@@ -1964,6 +1964,37 @@ def test_doubly_truncated_power_law_cdf_high_gradient(alpha, jit, batched_high):
     assert_allclose(actual_grad(high), expected_grad, rtol=3e-3, atol=1e-4)
 
 
+@pytest.mark.parametrize("alpha", [0.0, 0.7, 2.0])
+def test_doubly_truncated_power_law_cdf_zero_low(alpha):
+    high = 5.0
+    value = np.array([0.0, 1.0, 2.0, 5.0])
+    d = dist.DoublyTruncatedPowerLaw(alpha, 0.0, high)
+    assert_allclose(d.cdf(value), (value / high) ** (1.0 + alpha), rtol=1e-6)
+
+    def fn(value, alpha, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, 0.0, high).cdf(value)
+
+    inside = 2.0
+    grads = jax.grad(fn, argnums=(0, 1, 2))(inside, alpha, high)
+    ratio = inside / high
+    expected = (
+        (1.0 + alpha) * inside**alpha / high ** (1.0 + alpha),
+        ratio ** (1.0 + alpha) * np.log(ratio),
+        -(1.0 + alpha) * ratio ** (1.0 + alpha) / high,
+    )
+    assert_allclose(grads, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize("alpha", [-1.0, -1.5, 0.7])
+@pytest.mark.parametrize("value", [0.5, 6.0])
+def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, value):
+    def fn(value, alpha, low, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, low, high).cdf(value)
+
+    grads = jax.grad(fn, argnums=(0, 1, 2, 3))(value, alpha, 1.0, 5.0)
+    assert_allclose(grads, np.zeros(4))
+
+
 def test_categorical_logits_issue_reproducer():
     # Verbatim from gh-2282: a list with a -inf logit is a zero-probability category.
     d = dist.CategoricalLogits(logits=[-float("inf"), 0.0])
@@ -2604,8 +2635,6 @@ def test_log_prob_gradient(jax_dist, sp_dist, params):
         if isinstance(
             params[i], dist.Distribution
         ):  # skip taking grad w.r.t. base_dist
-            continue
-        if jax_dist is dist.DoublyTruncatedPowerLaw and i != 0:
             continue
         if params[i] is None or jnp.result_type(params[i]) in (jnp.int32, jnp.int64):
             continue
