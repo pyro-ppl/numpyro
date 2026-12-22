@@ -350,7 +350,13 @@ def mutable(
 
         a = numpyro.mutable("a", {"value": 1.})
         a["value"] = 2.
-        assert numpyro.mutable("a")["value"] == 2.
+
+    Update the returned value in place (e.g. a dict); rebinding the name is
+    not recorded. During :class:`~numpyro.infer.svi.SVI`, the updated value is
+    saved in :data:`~numpyro.infer.svi.SVIState`'s ``mutable_state`` and passed
+    back to this site at the next step. This needs
+    :class:`~numpyro.infer.elbo.Trace_ELBO` or
+    :class:`~numpyro.infer.elbo.TraceMeanField_ELBO` with ``num_particles=1``.
 
     For example, this can be used to store and update information like
     running mean/variance in a neural network batch normalization layer.
