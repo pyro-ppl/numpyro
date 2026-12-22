@@ -315,16 +315,18 @@ class AIES(EnsembleSampler):
             self._weights = jnp.array([1.0])
         else:
             self._moves = list(moves.keys())
-            self._weights = jnp.array([weight for weight in moves.values()]) / len(
-                moves
-            )
+            weights = jnp.array(list(moves.values()), dtype=float)
 
             assert all([hasattr(move, "__call__") for move in self._moves]), (
                 "Each move must be a callable (one of AIES.DEMove(), or AIES.StretchMove())."
             )
-            assert jnp.all(self._weights >= 0), (
+            assert jnp.all(weights >= 0), (
                 "Each specified move must have probability >= 0"
             )
+            assert jnp.sum(weights) > 0, (
+                "Sum of move probabilities must be strictly positive"
+            )
+            self._weights = weights / jnp.sum(weights)
 
         super().__init__(
             model,
@@ -554,24 +556,27 @@ class ESS(EnsembleSampler):
         tune_mu=True,
         init_strategy=init_to_uniform,
     ):
+        assert init_mu > 0, "Scale factor should be strictly positive"
+        assert max_steps >= 1, "max_steps must be at least 1"
         if not moves:
             self._moves = [ESS.DifferentialMove()]
             self._weights = jnp.array([1.0])
         else:
             self._moves = list(moves.keys())
-            self._weights = jnp.array([weight for weight in moves.values()]) / len(
-                moves
-            )
+            weights = jnp.array(list(moves.values()), dtype=float)
 
             assert all([hasattr(move, "__call__") for move in self._moves]), (
                 "Each move must be a callable (one of `ESS.DifferentialMove()`, "
                 "`ESS.GaussianMove()`, `ESS.KDEMove()`, `ESS.RandomMove()`)"
             )
 
-            assert jnp.all(self._weights >= 0), (
+            assert jnp.all(weights >= 0), (
                 "Each specified move must have probability >= 0"
             )
-            assert init_mu > 0, "Scale factor should be strictly positive"
+            assert jnp.sum(weights) > 0, (
+                "Sum of move probabilities must be strictly positive"
+            )
+            self._weights = weights / jnp.sum(weights)
 
         self._max_steps = max_steps  # max number of stepping out steps
         self._max_iter = max_iter  # max number of expansions/contractions
@@ -770,9 +775,9 @@ class ESS(EnsembleSampler):
         K = (self._max_steps - 1) - J
 
         # left stepping-out initialisation
-        mask_J = jnp.full((n_active_chains, 1), True)
+        mask_J = J > 0
         # right stepping-out initialisation
-        mask_K = jnp.full((n_active_chains, 1), True)
+        mask_K = K > 0
 
         init_values = (n_expansions, L, R, J, K, mask_J, mask_K, iteration)
 
@@ -789,15 +794,15 @@ class ESS(EnsembleSampler):
             log_prob_L = self.batch_log_density(directions * L + active)
             log_prob_R = self.batch_log_density(directions * R + active)
 
-            can_expand_L = log_prob_L > log_slice_height
+            can_expand_L = mask_J & (J > 0) & (log_prob_L > log_slice_height)
             L = jnp.where(can_expand_L, L - 1, L)
             J = jnp.where(can_expand_L, J - 1, J)
-            mask_J = jnp.where(can_expand_L, mask_J, False)
+            mask_J = can_expand_L & (J > 0)
 
-            can_expand_R = log_prob_R > log_slice_height
+            can_expand_R = mask_K & (K > 0) & (log_prob_R > log_slice_height)
             R = jnp.where(can_expand_R, R + 1, R)
             K = jnp.where(can_expand_R, K - 1, K)
-            mask_K = jnp.where(can_expand_R, mask_K, False)
+            mask_K = can_expand_R & (K > 0)
 
             iteration += 1
             n_expansions += jnp.count_nonzero(can_expand_L) + jnp.count_nonzero(
