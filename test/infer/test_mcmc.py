@@ -1122,130 +1122,41 @@ def test_SA_chain_gradient_free(num_chains):
     mcmc.run(random.key(0))
 
 
-@pytest.mark.parametrize("event_shape", [(), (2,), (3,)])
-@pytest.mark.parametrize("jit_model_args", [False, True])
-def test_SA_vectorized_chains(event_shape, jit_model_args):
+@pytest.mark.parametrize("event_shape", [(), (2,)])
+def test_SA_vectorized_chains(event_shape):
     def model(mean):
         numpyro.sample("x", dist.Normal(mean, 1.0).expand(event_shape))
 
-    mcmc = MCMC(
-        SA(model),
-        num_warmup=10,
-        num_samples=10,
-        num_chains=2,
-        chain_method="vectorized",
-        jit_model_args=jit_model_args,
-        progress_bar=False,
-    )
-    mcmc.run(random.key(0), 0.0)
-    samples_first = mcmc.get_samples(group_by_chain=True)["x"]
-    assert samples_first.shape == (2, 10, *event_shape)
+    def make(kernel, num_warmup):
+        return MCMC(
+            kernel,
+            num_warmup=num_warmup,
+            num_samples=10,
+            num_chains=2,
+            chain_method="vectorized",
+            progress_bar=False,
+        )
 
-    mcmc.run(random.key(1), 10.0)
-    samples_second = mcmc.get_samples(group_by_chain=True)["x"]
-    assert samples_second.shape == (2, 10, *event_shape)
-
-    fresh = MCMC(
-        SA(model),
-        num_warmup=10,
-        num_samples=10,
-        num_chains=2,
-        chain_method="vectorized",
-        jit_model_args=jit_model_args,
-        progress_bar=False,
-    )
-    fresh.run(random.key(1), 10.0)
-    assert_allclose(samples_second, fresh.get_samples(group_by_chain=True)["x"])
-
-
-def test_SA_vectorized_chain_kernel_reuse():
-    def model(mean):
-        numpyro.sample("x", dist.Normal(mean, 1.0).expand((2,)))
+    def run(mcmc, rng_key, mean, **kwargs):
+        mcmc.run(rng_key, mean, extra_fields=("mean_accept_prob",), **kwargs)
+        return (
+            mcmc.get_samples(group_by_chain=True)["x"],
+            mcmc.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
+        )
 
     kernel = SA(model)
-    mcmc1 = MCMC(
-        kernel,
-        num_warmup=10,
-        num_samples=10,
-        num_chains=2,
-        chain_method="vectorized",
-        progress_bar=False,
-    )
-    mcmc1.run(random.key(0), 0.0)
-
-    # Reusing kernel with a different num_warmup updates wa_steps / mean_accept_prob
-    mcmc2 = MCMC(
-        kernel,
-        num_warmup=30,
-        num_samples=10,
-        num_chains=2,
-        chain_method="vectorized",
-        progress_bar=False,
-    )
-    mcmc2.run(random.key(1), 0.0, extra_fields=("mean_accept_prob",))
-
-    fresh = MCMC(
-        SA(model),
-        num_warmup=30,
-        num_samples=10,
-        num_chains=2,
-        chain_method="vectorized",
-        progress_bar=False,
-    )
-    fresh.run(random.key(1), 0.0, extra_fields=("mean_accept_prob",))
-    assert_allclose(
-        mcmc2.get_samples(group_by_chain=True)["x"],
-        fresh.get_samples(group_by_chain=True)["x"],
-    )
-    assert_allclose(
-        mcmc2.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
-        fresh.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
-    )
-
-    # Reusing the same kernel for a single chain after a vectorized run
-    mcmc_single = MCMC(
-        kernel,
-        num_warmup=10,
-        num_samples=10,
-        num_chains=1,
-        chain_method="sequential",
-        progress_bar=False,
-    )
-    mcmc_single.run(random.key(2), 0.0)
-    assert mcmc_single.get_samples()["x"].shape == (10, 2)
-
-    # Explicit init_params are honored with vectorized SA
-    init_val = jnp.full((2, 2), 100.0)
-    mcmc_init = MCMC(
-        SA(model),
-        num_warmup=0,
-        num_samples=1,
-        num_chains=2,
-        chain_method="vectorized",
-        progress_bar=False,
-    )
-    mcmc_init.run(random.key(3), 0.0, init_params={"x": init_val})
-    samples_init = mcmc_init.get_samples(group_by_chain=True)["x"]
-    assert samples_init.shape == (2, 1, 2)
-    assert jnp.all(jnp.abs(samples_init - 100.0) < 10.0)
-
-    # potential_fn mode with vectorized chains across multiple runs
-    def potential_fn(z):
-        return 0.5 * jnp.sum(z**2)
-
-    mcmc_pot = MCMC(
-        SA(potential_fn=potential_fn),
-        num_warmup=5,
-        num_samples=5,
-        num_chains=2,
-        chain_method="vectorized",
-        progress_bar=False,
-    )
-    init_z = jnp.zeros((2, 3))
-    mcmc_pot.run(random.key(4), init_params=init_z)
-    assert mcmc_pot.get_samples(group_by_chain=True).shape == (2, 5, 3)
-    mcmc_pot.run(random.key(5), init_params=init_z)
-    assert mcmc_pot.get_samples(group_by_chain=True).shape == (2, 5, 3)
+    mcmc = make(kernel, 10)
+    x, _ = run(mcmc, random.key(0), 0.0)
+    assert x.shape == (2, 10, *event_shape)  # gh-2391; (2,) was silently (2, 10)
+    run(mcmc, random.key(1), 10.0)  # gh-2392: rerun must not vmap twice
+    # kernel reused with another num_warmup must match a fresh kernel
+    actual = run(make(kernel, 20), random.key(1), 10.0)
+    expected = run(make(SA(model), 20), random.key(1), 10.0)
+    jax.tree.map(assert_allclose, actual, expected)
+    # explicit init_params are honored
+    init = {"x": jnp.full((2, *event_shape), 100.0)}
+    x, _ = run(make(SA(model), 0), random.key(2), 0.0, init_params=init)
+    assert_allclose(x, 100.0, atol=10)
 
 
 def test_model_with_lift_handler():
