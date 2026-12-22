@@ -10,7 +10,10 @@ import jax
 from jax import jit, vmap
 import jax.numpy as jnp
 
+import numpyro
+import numpyro.distributions as dist
 from numpyro.distributions import constraints
+from numpyro.infer.util import log_density
 
 SINGLETON_CONSTRAINTS = {
     "boolean": constraints.boolean,
@@ -263,3 +266,104 @@ def test_bounds_within_traced_bounds():
 
     with pytest.raises(RuntimeError, match="inside jitted code"):
         bounds_within_strict(1.0)
+
+
+@pytest.mark.parametrize("jitted", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize(
+    "value", [2.0, np.array(2.0), np.array([2.0, 7.0])], ids=["float", "0d", "1d"]
+)
+@pytest.mark.parametrize(
+    "make_constraint, expected",
+    [
+        (lambda b: constraints.greater_than(b), lambda x: x > 1.0),
+        (lambda b: constraints.greater_than_eq(b), lambda x: x >= 1.0),
+        (lambda b: constraints.less_than(b + 4.0), lambda x: x < 5.0),
+        (lambda b: constraints.less_than_eq(b + 4.0), lambda x: x <= 5.0),
+        (lambda b: constraints.interval(b, 5.0), lambda x: (x >= 1.0) & (x <= 5.0)),
+        (lambda b: constraints.interval(0.0, b + 4.0), lambda x: (x >= 0.0) & (x <= 5)),
+        (lambda b: constraints.open_interval(b, 5.0), lambda x: (x > 1.0) & (x < 5.0)),
+        (lambda b: constraints.integer_interval(b, 5.0), lambda x: (x >= 1) & (x <= 5)),
+        (lambda b: constraints.integer_greater_than(b), lambda x: x >= 1.0),
+    ],
+    ids=[
+        "greater_than",
+        "greater_than_eq",
+        "less_than",
+        "less_than_eq",
+        "interval_lower",
+        "interval_upper",
+        "open_interval",
+        "integer_interval",
+        "integer_greater_than",
+    ],
+)
+def test_traced_bound_with_numpy_value(make_constraint, expected, value, jitted):
+    # The bound is a tracer while the value is a Python scalar or a NumPy array, so
+    # the check has to dispatch to JAX on the bound, not only on the value.
+    def check(bound):
+        return make_constraint(bound)(value)
+
+    actual = (jit(check) if jitted else vmap(check))(
+        1.0 if jitted else np.ones((1,), dtype=np.float32)
+    )
+    assert isinstance(actual, jax.Array)
+    np.testing.assert_array_equal(
+        np.reshape(actual, np.shape(value)), expected(np.asarray(value))
+    )
+
+
+@pytest.mark.parametrize("jitted", [False, True], ids=["eager", "jit"])
+def test_traced_bound_multinomial_numpy_value(jitted):
+    value = np.array([1, 2, 3])
+
+    def check(total):
+        return constraints.multinomial(total)(value)
+
+    assert (jit(check) if jitted else check)(jnp.array(6))
+    assert not (jit(check) if jitted else check)(jnp.array(5))
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    [
+        constraints.greater_than(1.0),
+        constraints.less_than_eq(np.array(5.0)),
+        constraints.interval(1.0, np.array([5.0, 6.0])),
+        constraints.open_interval(1.0, 5.0),
+        constraints.integer_interval(1, 5),
+        constraints.integer_greater_than(1),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("value", [2.0, np.array([2.0, 7.0])], ids=["float", "1d"])
+def test_numpy_bound_and_value_stay_in_numpy(constraint, value):
+    assert not isinstance(constraint(value), jax.Array)
+
+
+@pytest.mark.parametrize("jitted", [False, True], ids=["eager", "jit"])
+@pytest.mark.parametrize("value", [2.0, np.array(2.0)], ids=["float", "numpy"])
+def test_grad_wrt_bound_with_numpy_value(value, jitted):
+    # Validation is on by default, so differentiating a log density with respect to
+    # a bound of the support traces the bound through the support check.
+    def log_prob(lower):
+        return dist.Uniform(lower, 5.0, validate_args=True).log_prob(value)
+
+    grad_fn = jax.grad(log_prob)
+    actual = (jit(grad_fn) if jitted else grad_fn)(1.0)
+    np.testing.assert_allclose(actual, 0.25, rtol=1e-6)
+
+
+@pytest.mark.parametrize("jitted", [False, True], ids=["eager", "jit"])
+def test_grad_log_density_latent_bound_numpy_obs(jitted):
+    obs = np.array([2.0, 3.0])
+
+    def model():
+        lower = numpyro.sample("lower", dist.Uniform(0.0, 1.5))
+        numpyro.sample("obs", dist.Uniform(lower, 5.0), obs=obs)
+
+    def joint(lower):
+        return log_density(model, (), {}, {"lower": lower})[0]
+
+    grad_fn = jax.grad(joint)
+    actual = (jit(grad_fn) if jitted else grad_fn)(1.0)
+    np.testing.assert_allclose(actual, 2 * 0.25, rtol=1e-6)

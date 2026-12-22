@@ -23,7 +23,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import mean_squared_error
+from sklearn.metrics import root_mean_squared_error
 
 import jax.numpy as jnp
 from jax.random import key
@@ -85,7 +85,10 @@ def main(args):
     set_seed(args.seed)
 
     # prepare dataset
-    df = pd.read_stata("http://www.stata-press.com/data/r11/fish.dta")
+    df = pd.read_stata(
+        "https://www.stata-press.com/data/r11/fish.dta",
+        storage_options={"User-Agent": "numpyro-datasets"},
+    )
     df["intercept"] = 1
     cols = ["livebait", "camper", "persons", "child", "intercept"]
 
@@ -123,27 +126,16 @@ def main(args):
     predictions = predictive(key(1), X=X_test, Y=None)
     mcmc_predictions = jnp.rint(predictions["Y"].mean(0))
 
-    print(
-        "MAP RMSE: ",
-        mean_squared_error(y_test.to_py(), map_predictions.to_py(), squared=False),
-    )
-    print(
-        "VI RMSE: ",
-        mean_squared_error(y_test.to_py(), vi_predictions.to_py(), squared=False),
-    )
-    print(
-        "MCMC RMSE: ",
-        mean_squared_error(y_test.to_py(), mcmc_predictions.to_py(), squared=False),
-    )
+    print("MAP RMSE: ", root_mean_squared_error(y_test, map_predictions))
+    print("VI RMSE: ", root_mean_squared_error(y_test, vi_predictions))
+    print("MCMC RMSE: ", root_mean_squared_error(y_test, mcmc_predictions))
 
     # make plot
     fig, axes = plt.subplots(2, 1, figsize=(6, 6), constrained_layout=True)
 
     def add_fig(var_name, title, ax):
         ax.set_title(title)
-        ax.violinplot(
-            [posterior_samples[var_name][:, i].to_py() for i in range(len(cols))]
-        )
+        ax.violinplot(np.asarray(posterior_samples[var_name]))
         ax.set_xticks(np.arange(1, len(cols) + 1))
         ax.set_xticklabels(cols, rotation=45, fontsize=10)
 
@@ -154,7 +146,7 @@ def main(args):
 
 
 if __name__ == "__main__":
-    assert numpyro.__version__.startswith("0.22.0")
+    assert numpyro.__version__.startswith("0.23.0")
     parser = argparse.ArgumentParser("Zero-Inflated Poisson Regression")
     parser.add_argument("--seed", nargs="?", default=42, type=int)
     parser.add_argument("-n", "--num-samples", nargs="?", default=2000, type=int)

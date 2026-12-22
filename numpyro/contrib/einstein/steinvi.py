@@ -80,7 +80,7 @@ class SteinVI:
 
     :param Callable model: Python callable with NumPyro primitives for the model.
     :param Callable guide: Python callable with NumPyro primitives for the guide.
-    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumpyroOptim`.
+    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumPyroOptim`.
         Adagrad should be preferred over Adam [`1 <steinvi-class-ref-1_>`__].
     :param SteinKernel kernel_fn: Function that computes the reproducing kernel to use with Stein mixture
         inference. We currently recommend :class:`~numpyro.contrib.einstein.RBFKernel`.
@@ -610,7 +610,7 @@ class SVGD(SteinVI):
         >>> samples = predictive(random.key(1), data=None)
 
     :param Callable model: Python callable with NumPyro primitives for the model.
-    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumpyroOptim`.
+    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumPyroOptim`.
         Adagrad should be preferred over Adam [`1 <svgd-ref-1_>`__].
     :param SteinKernel kernel_fn: Function that computes the reproducing kernel to use with SVGD.
         We currently recommend :class:`~numpyro.contrib.einstein.RBFKernel`. This may change as criteria for
@@ -706,7 +706,7 @@ class ASVGD(SVGD):
         >>> samples = predictive(random.key(1), data=None)
 
     :param Callable model: Python callable with NumPyro primitives for the model.
-    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumpyroOptim`.
+    :param _NumPyroOptim optim: An instance of :class:`~numpyro.optim._NumPyroOptim`.
         Adagrad should be preferred over Adam [`1 <asvgd-ref-1_>`__].
     :param SteinKernel kernel_fn: Function that computes the reproducing kernel to use with ASVGD.
         We currently recommend :class:`~numpyro.contrib.einstein.RBFKernel`.

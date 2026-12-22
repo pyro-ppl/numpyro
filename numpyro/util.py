@@ -363,7 +363,7 @@ def fori_collect(
     effect of collecting values from the loop body. In addition, this allows for
     post-processing of these samples via `transform`, and progress bar updates.
     Note that, `progbar=False` will be faster, especially when collecting a
-    lot of samples. Refer to example usage in :func:`~numpyro.infer.mcmc.hmc`.
+    lot of samples. Refer to example usage in :func:`~numpyro.infer.hmc.hmc`.
 
     :param int lower: the index to start the collective work. In other words,
         we will skip collecting the first `lower` values.
@@ -519,10 +519,15 @@ def soft_vmap(
 
     # we'll do map(vmap(fn), xs) and make xs.shape = (num_chunks, chunk_size, ...)
     num_chunks = batch_size = int(np.prod(batch_shape))
-    prepend_shape = (batch_size,) if batch_size > 1 else ()
+    prepend_shape = (batch_size,) if batch_size != 1 else ()
     xs = jax.tree.map(
         lambda x: jnp.reshape(x, prepend_shape + jnp.shape(x)[batch_ndims:]), xs
     )
+    if batch_size == 0:
+        ys = vmap(fn)(xs)
+        return jax.tree.map(
+            lambda y: jnp.reshape(y, batch_shape + jnp.shape(y)[1:]), ys
+        )
     # Note: probably for the default behavior with chunk_size=None,
     # it is better to catch OOM error and reduce chunk_size by half until OOM disappears.
     chunk_size = batch_size if chunk_size is None else min(batch_size, chunk_size)

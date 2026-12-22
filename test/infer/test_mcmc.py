@@ -304,6 +304,18 @@ def test_barker_current_potential():
     assert_allclose(jax.grad(shifted)(point)["x"], -8.0)
 
 
+def test_barker_nan_proposal_is_rejected():
+    # The potential is finite at the init point and NaN everywhere else, so the
+    # acceptance probability of any proposal is NaN. It must count as a
+    # rejection; otherwise the NaN reaches the step size adaptation.
+    kernel = BarkerMH(potential_fn=lambda z: jnp.where(z == 0.0, 0.0, jnp.nan))
+    state = kernel.init(random.key(0), 10, jnp.array(0.0), None, None)
+    state = kernel.sample(state, (), {})
+    assert state.accept_prob == 0.0
+    assert state.z == 0.0
+    assert jnp.isfinite(state.adapt_state.step_size)
+
+
 @pytest.mark.parametrize("kernel_cls", [HMC, NUTS, SA, BarkerMH, AIES, ESS])
 def test_beta_bernoulli_x64(kernel_cls):
     if kernel_cls is SA and "CI" in os.environ and "JAX_ENABLE_X64" in os.environ:
