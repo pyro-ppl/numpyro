@@ -3911,6 +3911,23 @@ def test_transformed_distribution_intermediates(transformed_dist):
     )
 
 
+@pytest.mark.parametrize(
+    "wrap",
+    [lambda d: d, lambda d: d.expand((2, 3)), lambda d: d.to_event(1)],
+    ids=["base", "expand", "to_event"],
+)
+def test_folded_distribution_log_prob_with_intermediates(wrap):
+    loc = np.array([0.5, 1.0, 2.0])
+    d = wrap(dist.FoldedDistribution(dist.Normal(loc, 1.5)))
+    sample, intermediates = d.sample_with_intermediates(random.key(1))
+    expected = np.logaddexp(
+        osp.norm.logpdf(sample, loc, 1.5), osp.norm.logpdf(-sample, loc, 1.5)
+    )
+    if d.event_shape:
+        expected = expected.sum(-1)
+    assert_allclose(d.log_prob(sample, intermediates), expected, rtol=1e-5)
+
+
 class _InverseSpyTransform(transforms.ParameterFreeTransform):
     """Shift transform ``y = x + 1`` that records each inverse evaluation.
 
