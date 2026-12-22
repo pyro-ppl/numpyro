@@ -292,3 +292,56 @@ def test_aies_evaluates_only_proposals(randomize_split):
     state = mcmc.last_state
     expected = -jax.vmap(_gaussian_potential_fn)(state.z)
     assert jnp.allclose(state.inner_state.log_density, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("max_steps", [1, 3, 5])
+def test_ess_step_out_respects_max_steps(max_steps):
+    def wide_model():
+        numpyro.sample("x", dist.Normal(0.0, 100.0))
+
+    n_chains = 6
+    kernel = ESS(wide_model, max_steps=max_steps, max_iter=50, init_mu=0.1)
+    kernel.init(random.split(random.key(0), n_chains), num_warmup=0)
+
+    n_active = n_chains // 2
+    active = jnp.zeros((n_active, 1))
+    directions = jnp.ones((n_active, 1))
+    log_slice_height = kernel.batch_log_density(active) - 5.0
+
+    n_expansions, L, R = kernel._step_out(
+        random.key(1), log_slice_height, active, directions
+    )
+
+    widths = R - L
+    assert jnp.all(widths <= max_steps + 1e-6)
+    assert int(n_expansions) <= n_active * (max_steps - 1)
+    if max_steps == 1:
+        assert int(n_expansions) == 0
+        assert jnp.allclose(widths, 1.0)
+
+
+@pytest.mark.parametrize(
+    "kernel_cls, moves_fn",
+    [
+        (AIES, lambda: (AIES.DEMove(), AIES.StretchMove())),
+        (ESS, lambda: (ESS.DifferentialMove(), ESS.RandomMove())),
+    ],
+)
+def test_ensemble_move_weights_normalized(kernel_cls, moves_fn):
+    m1, m2 = moves_fn()
+    kernel = kernel_cls(model, moves={m1: 0.8, m2: 0.2})
+    assert jnp.allclose(kernel._weights, jnp.array([0.8, 0.2]))
+
+    m1, m2 = moves_fn()
+    kernel = kernel_cls(model, moves={m1: 3.0, m2: 1.0})
+    assert jnp.allclose(kernel._weights, jnp.array([0.75, 0.25]))
+
+    m1, m2 = moves_fn()
+    with pytest.raises(AssertionError, match="strictly positive"):
+        kernel_cls(model, moves={m1: 0.0, m2: 0.0})
+
+
+@pytest.mark.parametrize("init_mu", [0.0, -1.0])
+def test_ess_init_mu_validated_with_default_moves(init_mu):
+    with pytest.raises(AssertionError, match="Scale factor"):
+        ESS(model, init_mu=init_mu)
