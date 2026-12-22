@@ -325,3 +325,30 @@ def test_kl_normal_normal(shape):
     x = p.sample(random.key(0), (10000,)).copy()
     expected = jnp.mean((p.log_prob(x) - q.log_prob(x)), 0)
     assert_allclose(actual, expected, rtol=0.05)
+
+
+@pytest.mark.parametrize("use_model", [False, True])
+def test_vectorized_chains_multiple_runs(use_model):
+    from numpyro.contrib.tfp.mcmc import RandomWalkMetropolis
+
+    def model():
+        numpyro.sample("x", dist.Normal(0, 1).expand([3]))
+
+    if use_model:
+        kernel = RandomWalkMetropolis(model)
+    else:
+        kernel = RandomWalkMetropolis(potential_fn=lambda z: 0.5 * jnp.sum(z**2))
+    init = None if use_model else jnp.zeros((2, 3))
+    # a fresh MCMC on the same kernel re-traces sample; latent size 3 != 2 chains
+    for i in range(2):
+        mcmc = MCMC(
+            kernel,
+            num_warmup=10,
+            num_samples=10,
+            num_chains=2,
+            chain_method="vectorized",
+            progress_bar=False,
+        )
+        mcmc.run(random.key(i), init_params=init)
+        x = mcmc.get_samples(group_by_chain=True)
+        assert (x["x"] if use_model else x).shape == (2, 10, 3)

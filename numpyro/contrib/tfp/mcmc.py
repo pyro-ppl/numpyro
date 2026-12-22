@@ -36,6 +36,11 @@ def _extract_kernel_functions(kernel):
     return init_fn, sample_fn
 
 
+def _single_chain(rng_key, params):
+    # vectorized chains pass batched params; unravel_fn must be built for one chain
+    return params if is_prng_key(rng_key) else jax.tree.map(lambda x: x[0], params)
+
+
 def _make_log_prob_fn(potential_fn, unravel_fn):
     def log_prob_fn(x):
         # we deal with batched x in case the kernel is ReplicaExchangeMC
@@ -128,7 +133,7 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
             )
             init_params = init_params.z
             if self._init_fn is None:
-                _, unravel_fn = ravel_pytree(init_params)
+                _, unravel_fn = ravel_pytree(_single_chain(rng_key, init_params))
                 kernel = self.kernel_class(
                     _make_log_prob_fn(
                         potential_fn(*model_args, **model_kwargs), unravel_fn
@@ -142,7 +147,7 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
                 self._init_fn, self._sample_fn = _extract_kernel_functions(kernel)
             self._postprocess_fn = postprocess_fn
         elif self._init_fn is None:
-            _, unravel_fn = ravel_pytree(init_params)
+            _, unravel_fn = ravel_pytree(_single_chain(rng_key, init_params))
             kernel = self.kernel_class(
                 _make_log_prob_fn(self._potential_fn, unravel_fn), **self._kernel_kwargs
             )
@@ -197,8 +202,6 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
             # nonlocal variables: momentum_generator, wa_update, trajectory_len, max_treedepth,
             # wa_steps because those variables do not depend on traced args: init_params, rng_key.
             init_state = vmap(self._init_fn)(init_params, rng_key)
-            sample_fn = vmap(self._sample_fn, in_axes=(0, None, None))
-            self._sample_fn = sample_fn
         return init_state
 
     def postprocess_fn(self, args, kwargs):
@@ -216,7 +219,11 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running the kernel.
         """
-        return self._sample_fn(state, model_args, model_kwargs)
+        if is_prng_key(state.rng_key):
+            return self._sample_fn(state, model_args, model_kwargs)
+        return vmap(self._sample_fn, in_axes=(0, None, None))(
+            state, model_args, model_kwargs
+        )
 
 
 __all__ = ["TFPKernel"]
