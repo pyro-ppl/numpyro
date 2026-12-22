@@ -130,7 +130,7 @@ class ELBO:
     ) -> LossWithMutableState:
         """
         Like :meth:`loss` but also update and return the mutable state, which stores the
-        values at :func:`~numpyro.mutable` sites.
+        values at :func:`~numpyro.primitives.mutable` sites.
 
         :param jax.random.key rng_key: random number generator seed.
         :param dict param_map: dictionary of current parameter values keyed by site
