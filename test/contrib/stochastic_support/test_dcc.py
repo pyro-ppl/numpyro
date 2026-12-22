@@ -6,6 +6,7 @@ import math
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
+import scipy.stats as osp
 
 import jax
 from jax import random
@@ -204,3 +205,22 @@ def test_weight_convergence():
         or np.allclose(analytic_weights, slp_weights[::-1], rtol=1e-5, atol=1e-5)
     )
     assert close_weights
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_weights_with_different_posterior_widths(seed):
+    likelihood_stds = np.array([0.1, 2.0])
+    y = 2.0
+
+    def model(y):
+        m = numpyro.sample("m", dist.Bernoulli(0.5), infer={"branching": True})
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.sample("y", dist.Normal(x, likelihood_stds[int(m)]), obs=y)
+
+    mcmc_kwargs = dict(num_warmup=500, num_samples=2000, progress_bar=False)
+    result = DCC(model, mcmc_kwargs=mcmc_kwargs).run(random.key(seed), y)
+
+    # both branches have equal prior mass and y ~ Normal(0, sqrt(1 + std ** 2))
+    evidence = osp.norm.pdf(y, 0.0, np.sqrt(1 + likelihood_stds**2))
+    weights = np.array([result.slp_weights["0"], result.slp_weights["1"]])
+    assert_allclose(weights, evidence / evidence.sum(), atol=0.05)

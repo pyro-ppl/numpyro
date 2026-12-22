@@ -263,15 +263,18 @@ class DCC(StochasticSupportInference):
             model_log_density, _ = log_density(slp_model, args, kwargs, guide_trace)
             return model_log_density - guide_log_density
 
-        log_weights: Callable = jax.vmap(log_weight, in_axes=(None, 0, None, None))
+        log_weights: Callable = jax.vmap(log_weight, in_axes=(0, 0, None, None))
 
         log_Zs = {}
         for bt, slp_samples in samples.items():
             num_samples = slp_samples[next(iter(slp_samples))].shape[0]
             slp_model = condition(self.model, data=branching_traces[bt])
-            lws = log_weights(rng_key, jnp.arange(num_samples), slp_model, slp_samples)
+            # one key per sample: importance sampling needs independent proposal draws
+            rng_key, subkey = random.split(rng_key)
+            keys = random.split(subkey, num_samples)
+            lws = log_weights(keys, jnp.arange(num_samples), slp_model, slp_samples)
             log_Zs[bt] = jax.scipy.special.logsumexp(lws) - jnp.log(num_samples)
 
-        normalizer = jax.scipy.special.logsumexp(jnp.array(list(log_Zs.values())))
-        slp_weights = {k: jnp.exp(v - normalizer) for k, v in log_Zs.items()}
+        weights = jax.nn.softmax(jnp.array(list(log_Zs.values())))
+        slp_weights = dict(zip(log_Zs, weights))
         return DCCResult(samples, slp_weights)
