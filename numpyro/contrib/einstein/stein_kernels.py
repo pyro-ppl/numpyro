@@ -200,7 +200,8 @@ class RandomFeatureKernel(SteinKernel):
 
         :math:`k(x,y)= \\frac{1}{m}\\sum_{l=1}^{m}\\phi(x,w_l)\\phi(y,w_l)`,
 
-    where :math:`\\phi(\\cdot, w)` are the Gaussian random feature maps in eq. 6. The maps are given by
+    where :math:`m` is the number of random features, one per particle, and :math:`\\phi(\\cdot, w)` are the
+    Gaussian random feature maps in eq. 6. The maps are given by
 
         :math:`\\phi(z, w) = \\sqrt{2}\\cos\\left(\\sqrt{2/h}\\,w_1^Tz + w_0\\right)`,
 
@@ -209,10 +210,12 @@ class RandomFeatureKernel(SteinKernel):
     :class:`~numpyro.contrib.einstein.RBFKernel` :math:`\\exp(-\\|x-y\\|^2/h)` with the same :math:`h`. The bandwidth
     in eq. 6 of the reference corresponds to :math:`\\sqrt{h/2}` here.
 
+    To use only some of the random features, set the attribute ``random_indices`` (default None, meaning all
+    features) to their indices after construction; :math:`m` is then the number of indices.
+
+    :param str mode: Only 'norm' (default) is supported.
     :param bandwidth_subset: How many particles should be used to calculate the bandwidth?
                              (default None, meaning all particles)
-    :param random_indices: The set of indices which to do random feature expansion on.
-                           (default None, meaning all indices)
     :param bandwidth_factor: A multiplier to the bandwidth based on data size n (default 1/log(n))
 
     **References:**
