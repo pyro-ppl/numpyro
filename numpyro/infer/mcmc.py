@@ -288,13 +288,13 @@ def _hashable(x):
 
 def _hash_aux(treedef):
     # `PyTreeDef.__hash__` skips aux data. Hash it here, so that a pytree with
-    # unhashable metadata, such as a dict or an array, skips the cache as on
-    # master. Mutable metadata that hashes by identity is not detected: editing
-    # it in place still reuses functions traced with the old metadata, which JAX
-    # rules out by requiring metadata to be immutable. Dicts skip the cache as on
-    # master too: the treedef stores their keys sorted, so two calls whose dicts
-    # differ only in insertion order would share an entry. Iterative, so deeply
-    # nested arguments can't hit the recursion limit.
+    # unhashable metadata, such as a dict or an array, skips the cache. Mutable
+    # metadata that hashes by identity is not detected: editing it in place
+    # still reuses functions traced with the old metadata, which JAX rules out
+    # by requiring metadata to be immutable. Dicts skip the cache too: the
+    # treedef stores their keys sorted, so two calls whose dicts differ only in
+    # insertion order would share an entry. Iterative, so deeply nested
+    # arguments can't hit the recursion limit.
     nodes = [treedef]
     while nodes:
         node = nodes.pop()
@@ -505,9 +505,13 @@ class MCMC(object):
             else:
                 key = _args_key(self._args, self._kwargs)
             fns, closed = self._cache.get(key, (None, None))
-            # The entry closes over the caller's own arguments, as on master, so
-            # the model sees the objects `init` saw. Drop it if they no longer
-            # give this key, i.e. the caller rebound one of their entries since.
+            # The entry closes over the caller's own arguments, so the model sees
+            # the objects `init` saw. Drop it if they no longer give this key,
+            # i.e. the caller rebound one of their entries since. Limit: a pytree
+            # whose `tree_flatten` leaves out an attribute gets the same key for
+            # instances that differ only in that attribute, so a later run reuses
+            # the entry and the model sees the first instance's attribute. JAX
+            # requires `unflatten(flatten(x))` to give back `x`.
             if closed is not None and _args_key(*closed) != key:
                 fns = None
         # If unhashable arguments are provided, proceed normally

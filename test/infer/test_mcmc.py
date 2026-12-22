@@ -1573,7 +1573,9 @@ def test_dict_arg_keeps_insertion_order():
 
 @jax.tree_util.register_pytree_node_class
 class _Signed:
-    # `sign` is not flattened, so a rebuilt instance would lose it
+    # `sign` is not flattened, so a rebuilt instance would lose it. The test
+    # covers the first run only: a later run with another instance that has the
+    # same leaves reuses the cache entry and sees the first instance's `sign`.
     def __init__(self, value, sign=1.0):
         self.value = value
         self.sign = sign
@@ -1658,3 +1660,4 @@ def test_rebinding_arg_container_does_not_leak_into_cache_hit(cached_fns_calls):
     # the first entry closes over `data`, which now holds x1: it is rebuilt
     assert cached_fns_calls[2] is not cached_fns_calls[0]
     assert_allclose(mcmc.get_samples()["m"].mean(), 10.0, atol=1.0)
+    assert len(mcmc._cache) == 2  # entries for x0 (rebuilt) and x1
