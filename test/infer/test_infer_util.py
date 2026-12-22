@@ -30,6 +30,7 @@ from numpyro.infer.initialization import (
 from numpyro.infer.reparam import TransformReparam
 from numpyro.infer.util import (
     Predictive,
+    _init_to_unconstrained_value,
     compute_log_probs,
     constrain_fn,
     find_valid_initial_params,
@@ -601,6 +602,21 @@ def test_initialize_model_init_value_cannot_broadcast():
             random.key(0),
             model,
             init_strategy=init_to_value(values={"x": np.zeros(3)}),
+        )
+
+
+def test_find_valid_initial_params_init_value_cannot_broadcast():
+    def model():
+        numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+
+    with pytest.raises(ValueError, match="site 'x'"):
+        find_valid_initial_params(
+            random.key(0),
+            model,
+            init_strategy=partial(
+                _init_to_unconstrained_value, values={"x": jnp.zeros(3)}
+            ),
+            prototype_params={"x": jnp.zeros(2)},
         )
 
 

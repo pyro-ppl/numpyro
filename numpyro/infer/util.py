@@ -540,7 +540,14 @@ def find_valid_initial_params(
             params = {}
             for k, v in prototype_params.items():
                 if k in init_values:
-                    params[k] = jnp.broadcast_to(init_values[k], jnp.shape(v))
+                    try:
+                        params[k] = jnp.broadcast_to(init_values[k], jnp.shape(v))
+                    except ValueError as e:
+                        raise ValueError(
+                            f"Init value for site '{k}' with shape "
+                            f"{jnp.shape(init_values[k])} cannot be broadcast to "
+                            f"the site shape {jnp.shape(v)}."
+                        ) from e
                 else:
                     params[k] = random.uniform(
                         subkey, jnp.shape(v), minval=-radius, maxval=radius
