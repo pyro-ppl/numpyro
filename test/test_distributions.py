@@ -8,6 +8,7 @@ import inspect
 from itertools import product
 import math
 import os
+import sys
 from typing import Callable, get_args, get_origin, get_type_hints
 
 import numpy as np
@@ -2850,6 +2851,14 @@ def test_numpy_inputs_to_widened_constructors(make_dist):
     d = make_dist()
     sample = d.sample(random.PRNGKey(0))
     assert jnp.isfinite(d.log_prob(sample)).all()
+
+
+def test_dense_car_without_scipy(monkeypatch):
+    # scipy is not a dependency (jax >= 0.12.2 dropped it); dense CAR must not need it.
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    adj = np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
+    d = dist.CAR(np.zeros(3), 0.5, np.array(1.0), adj)
+    assert jnp.isfinite(d.log_prob(d.sample(random.PRNGKey(0))))
 
 
 @pytest.mark.parametrize(

@@ -801,12 +801,19 @@ def safe_normalize(x, *, p=2):
     """
     assert isinstance(p, (float, int))
     assert p >= 0
-    norm = jnp.linalg.norm(x, p, axis=-1, keepdims=True)
-    x = x / jnp.clip(norm, jnp.finfo(x.dtype).tiny)
-    # Avoid the singularity.
-    mask = jnp.all(x == 0, axis=-1, keepdims=True)
-    x = jnp.where(mask, x.shape[-1] ** (-1 / p), x)
-    return x
+    x = jnp.asarray(x)
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        x = x.astype(jnp.result_type(float))
+    # Avoid the singularity in both forward values and reverse/forward-mode autodiff,
+    # and rescale by max(|x|) so small float32 vectors do not underflow ||x||_p to 0.
+    is_zero = jnp.all(x == 0, axis=-1, keepdims=True)
+    safe_x = jnp.where(is_zero, jnp.ones_like(x), x)
+    scale = lax.stop_gradient(jnp.max(jnp.abs(safe_x), axis=-1, keepdims=True))
+    scaled = safe_x / scale
+    norm = jnp.linalg.norm(scaled, p, axis=-1, keepdims=True)
+    normed = scaled / norm
+    fallback = jnp.full_like(x, x.shape[-1] ** (-1 / p))
+    return jnp.where(is_zero, fallback, normed)
 
 
 def is_prng_key(key):

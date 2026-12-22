@@ -32,7 +32,6 @@ import numpy as np
 
 import jax
 from jax import Array, lax, vmap
-from jax.experimental.sparse import BCOO
 from jax.lax import scan
 import jax.nn as nn
 import jax.numpy as jnp
@@ -387,17 +386,21 @@ class Beta(Distribution):
         safe_log_prob = self._dirichlet.log_prob(safe_dirichlet_value)
 
         # At boundaries, compute correct forward value using xlogy (handles 0*log(0)=0)
-        # Use stop_gradient so gradients come only from safe_log_prob
+        # Stop gradients on the inputs so this branch is never differentiated and
+        # gradients come only from safe_log_prob. Differentiating it would run
+        # xlogy's JVP at 0/0, which raises ZeroDivisionError in JAX 0.12.2 when both
+        # arguments are Python floats.
+        concentration1, concentration0, value = jax.lax.stop_gradient(
+            (self.concentration1, self.concentration0, value)
+        )
         correct_value = (
-            xlogy(self.concentration1 - 1.0, value)
-            + xlogy(self.concentration0 - 1.0, 1.0 - value)
-            - betaln(self.concentration1, self.concentration0)
+            xlogy(concentration1 - 1.0, value)
+            + xlogy(concentration0 - 1.0, 1.0 - value)
+            - betaln(concentration1, concentration0)
         )
 
         # Apply correction at boundaries, return safe value elsewhere
-        return jnp.where(
-            is_boundary, jax.lax.stop_gradient(correct_value), safe_log_prob
-        )
+        return jnp.where(is_boundary, correct_value, safe_log_prob)
 
     @property
     def mean(self) -> Array:
@@ -3452,7 +3455,11 @@ class MultivariateNormal(Distribution):
 
 
 def _is_sparse(A):
-    from scipy import sparse
+    # scipy is optional since jax 0.12.2; without it, A cannot be a scipy sparse matrix.
+    try:
+        from scipy import sparse
+    except ImportError:
+        return False
 
     return sparse.issparse(A)
 
@@ -3687,6 +3694,9 @@ class CAR(Distribution):
         adj_matrix = self.adj_matrix
 
         if self.is_sparse:
+            # jax.experimental.sparse imports scipy, no longer a jax dependency.
+            from jax.experimental.sparse import BCOO
+
             D = np.asarray(adj_matrix.sum(axis=-1)).squeeze(axis=-1)
             D_rsqrt = D ** (-0.5)
 
