@@ -305,7 +305,7 @@ class SA(MCMCKernel):
 
     def _init_state(self, rng_key, model_args, model_kwargs, init_params):
         if self._model is not None:
-            init_params, potential_fn, postprocess_fn, _ = initialize_model(
+            new_init_params, potential_fn, postprocess_fn, _ = initialize_model(
                 rng_key,
                 self._model,
                 dynamic_args=True,
@@ -314,17 +314,16 @@ class SA(MCMCKernel):
                 model_kwargs=model_kwargs,
                 validate_grad=False,
             )
-            init_params = init_params[0]
-            # NB: init args is different from HMC
-            self._init_fn, sample_fn = _sa(potential_fn_gen=potential_fn)
+            if init_params is None:
+                init_params = new_init_params[0]
+            if self._init_fn is None:
+                # NB: init args is different from HMC
+                self._init_fn, self._sample_fn = _sa(potential_fn_gen=potential_fn)
             self._potential_fn_gen = potential_fn
             if self._postprocess_fn is None:
                 self._postprocess_fn = postprocess_fn
-        else:
-            self._init_fn, sample_fn = _sa(potential_fn=self._potential_fn)
-
-        if self._sample_fn is None:
-            self._sample_fn = sample_fn
+        elif self._init_fn is None:
+            self._init_fn, self._sample_fn = _sa(potential_fn=self._potential_fn)
         return init_params
 
     def init(
@@ -338,8 +337,6 @@ class SA(MCMCKernel):
             rng_key, rng_key_init_model = jnp.swapaxes(
                 vmap(random.split)(rng_key), 0, 1
             )
-            # we need only a single key for initializing PE / constraints fn
-            rng_key_init_model = rng_key_init_model[0]
         init_params = self._init_state(
             rng_key_init_model, model_args, model_kwargs, init_params
         )
@@ -362,8 +359,6 @@ class SA(MCMCKernel):
             init_state = sa_init_fn(init_params, rng_key)
         else:
             init_state = vmap(sa_init_fn)(init_params, rng_key)
-            sample_fn = vmap(self._sample_fn, in_axes=(0, None, None))
-            self._sample_fn = sample_fn
         return init_state
 
     @property
@@ -396,7 +391,12 @@ class SA(MCMCKernel):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running SA.
         """
-        return self._sample_fn(state, model_args, model_kwargs)
+        assert self._sample_fn is not None, "`init` must be called before `sample`."
+        if is_prng_key(state.rng_key):
+            return self._sample_fn(state, model_args, model_kwargs)
+        return vmap(self._sample_fn, in_axes=(0, None, None))(
+            state, model_args, model_kwargs
+        )
 
     def __getstate__(self):
         state = self.__dict__.copy()
