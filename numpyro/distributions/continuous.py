@@ -32,7 +32,6 @@ import numpy as np
 
 import jax
 from jax import Array, lax, vmap
-from jax.experimental.sparse import BCOO
 from jax.lax import scan
 import jax.nn as nn
 import jax.numpy as jnp
@@ -386,17 +385,21 @@ class Beta(Distribution):
         safe_log_prob = self._dirichlet.log_prob(safe_dirichlet_value)
 
         # At boundaries, compute correct forward value using xlogy (handles 0*log(0)=0)
-        # Use stop_gradient so gradients come only from safe_log_prob
+        # Stop gradients on the inputs so this branch is never differentiated and
+        # gradients come only from safe_log_prob. Differentiating it would run
+        # xlogy's JVP at 0/0, which raises ZeroDivisionError in JAX 0.12.2 when both
+        # arguments are Python floats.
+        concentration1, concentration0, value = jax.lax.stop_gradient(
+            (self.concentration1, self.concentration0, value)
+        )
         correct_value = (
-            xlogy(self.concentration1 - 1.0, value)
-            + xlogy(self.concentration0 - 1.0, 1.0 - value)
-            - betaln(self.concentration1, self.concentration0)
+            xlogy(concentration1 - 1.0, value)
+            + xlogy(concentration0 - 1.0, 1.0 - value)
+            - betaln(concentration1, concentration0)
         )
 
         # Apply correction at boundaries, return safe value elsewhere
-        return jnp.where(
-            is_boundary, jax.lax.stop_gradient(correct_value), safe_log_prob
-        )
+        return jnp.where(is_boundary, correct_value, safe_log_prob)
 
     @property
     def mean(self) -> Array:
@@ -2127,12 +2130,6 @@ class Kumaraswamy(Distribution):
     }
     reparametrized_params = ["concentration1", "concentration0"]
     support = constraints.unit_interval
-    # XXX: This flag is used to approximate the Taylor expansion
-    # of KL(Kumaraswamy||Beta) following
-    # https://arxiv.org/abs/1605.06197 Formula (12)
-    # We follow the paper and set this to 10 but to get more precise KL,
-    # we can set this flag to 1000.
-    KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 10
 
     def __init__(
         self,
@@ -2355,7 +2352,7 @@ class Laplace(Distribution):
         .. math::
             H(X) = \ln(2 b) + 1
         """
-        return jnp.log(2 * self.scale) + 1
+        return jnp.broadcast_to(jnp.log(2 * self.scale) + 1, self.batch_shape)
 
 
 class LKJ(TransformedDistribution):
@@ -3415,11 +3412,17 @@ class MultivariateNormal(Distribution):
         """
         (n,) = self.event_shape
         half_log_det = tri_logabsdet(self.scale_tril)
-        return n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det
+        return jnp.broadcast_to(
+            n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det, self.batch_shape
+        )
 
 
 def _is_sparse(A):
-    from scipy import sparse
+    # scipy is optional since jax 0.12.2; without it, A cannot be a scipy sparse matrix.
+    try:
+        from scipy import sparse
+    except ImportError:
+        return False
 
     return sparse.issparse(A)
 
@@ -3654,6 +3657,9 @@ class CAR(Distribution):
         adj_matrix = self.adj_matrix
 
         if self.is_sparse:
+            # jax.experimental.sparse imports scipy, no longer a jax dependency.
+            from jax.experimental.sparse import BCOO
+
             D = np.asarray(adj_matrix.sum(axis=-1)).squeeze(axis=-1)
             D_rsqrt = D ** (-0.5)
 
@@ -4088,7 +4094,7 @@ class LowRankMultivariateNormal(Distribution):
 
     @property
     def mean(self) -> Array:
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape + self.event_shape)
 
     @lazy_property
     def variance(self) -> Array:
@@ -4582,7 +4588,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathbb{E}[X] = \mu
         """
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape)
 
     @property
     def variance(self) -> Array:
@@ -4591,7 +4597,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathrm{Var}[X] = \left(\frac{\pi \sigma}{2}\right)^{2}
         """
-        return jnp.asarray((jnp.pi / 2 * self.scale) ** 2)
+        return jnp.broadcast_to((jnp.pi / 2 * self.scale) ** 2, self.batch_shape)
 
 
 class StudentT(Distribution):

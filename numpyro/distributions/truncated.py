@@ -1481,6 +1481,16 @@ class TruncatedPolyaGamma(Distribution):
         return jnp.log(sum_even - sum_odd) - 0.5 * jnp.log(2.0 * jnp.pi)
 
 
+def _xlogy_zero_at_zero(x: ArrayLike, y: ArrayLike) -> Array:
+    """``x * log(y)``, set to 0 where ``y <= 0``.
+
+    Unlike :func:`jax.scipy.special.xlogy`, the derivatives are also 0 there
+    instead of NaN, so that higher-order derivatives stay finite.
+    """
+    positive = jnp.greater(y, 0)
+    return jnp.where(positive, x * jnp.log(jnp.where(positive, y, 1.0)), 0.0)
+
+
 class DoublyTruncatedPowerLaw(Distribution):
     r"""Power law distribution with :math:`\alpha` index, and lower and upper bounds.
     We can define the power law distribution as,
@@ -1594,7 +1604,6 @@ class DoublyTruncatedPowerLaw(Distribution):
         def f(x: ArrayLike, alpha: ArrayLike, low: ArrayLike, high: ArrayLike) -> Array:
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
-            # eq_neg1_alpha = jnp.where(~neq_neg1_mask, alpha, -1.0)
 
             def neq_neg1_fn() -> Array:
                 one_more_alpha = 1.0 + neq_neg1_alpha
@@ -1625,7 +1634,6 @@ class DoublyTruncatedPowerLaw(Distribution):
             delta_eq_neg1 = 10e-4
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
-            eq_neg1_alpha = jnp.where(jnp.not_equal(alpha, 0.0), alpha, -1.0)
 
             primal_out = f(*primals)
 
@@ -1635,9 +1643,10 @@ class DoublyTruncatedPowerLaw(Distribution):
                 one_more_alpha = 1.0 + alpha
                 low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
+                # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
                 return jnp.reciprocal(one_more_alpha) + (
-                    low_pow_one_more_alpha * log_low
-                    - high_pow_one_more_alpha * log_high
+                    low_pow_log_low - high_pow_one_more_alpha * log_high
                 ) / (high_pow_one_more_alpha - low_pow_one_more_alpha)
 
             # Alpha tangent
@@ -1653,27 +1662,22 @@ class DoublyTruncatedPowerLaw(Distribution):
                 * 0.5,
             )
 
-            # High and low tangents for alpha unequal -1
+            # High and low tangents for alpha unequal -1, i.e. the derivatives of
+            # -log(high^(1 + alpha) - low^(1 + alpha))
             one_more_alpha = 1.0 + neq_neg1_alpha
-            low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
-            high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
-            change_sq = jnp.square(high_pow_one_more_alpha - low_pow_one_more_alpha)
-            low_tangent_neq_neg1_common = (
-                jnp.square(one_more_alpha) * jnp.power(x, neq_neg1_alpha) / change_sq
+            change = jnp.power(high, one_more_alpha) - jnp.power(low, one_more_alpha)
+            low_tangent_neq_neg1 = (
+                one_more_alpha * jnp.power(low, neq_neg1_alpha) / change
             )
-            low_tangent_neq_neg1 = low_tangent_neq_neg1_common * jnp.power(
-                low, neq_neg1_alpha
-            )
-            high_tangent_neq_neg1 = low_tangent_neq_neg1_common * jnp.power(
-                high, neq_neg1_alpha
+            high_tangent_neq_neg1 = (
+                -one_more_alpha * jnp.power(high, neq_neg1_alpha) / change
             )
 
-            # High and low tangents for alpha equal -1
-            low_tangent_eq_neg1_common = jnp.power(x, eq_neg1_alpha) / jnp.square(
-                log_high - log_low
-            )
-            low_tangent_eq_neg1 = low_tangent_eq_neg1_common / low
-            high_tangent_eq_neg1 = -low_tangent_eq_neg1_common / high
+            # High and low tangents for alpha equal -1, i.e. the derivatives of
+            # -log(log(high) - log(low))
+            log_change = log_high - log_low
+            low_tangent_eq_neg1 = jnp.reciprocal(low * log_change)
+            high_tangent_eq_neg1 = -jnp.reciprocal(high * log_change)
 
             # High and low tangents
             low_tangent = jnp.where(
@@ -1685,7 +1689,7 @@ class DoublyTruncatedPowerLaw(Distribution):
 
             # Final tangents
             tangent_out = (
-                alpha / x * x_t
+                jnp.divide(alpha, x) * x_t
                 + alpha_tangent * alpha_t
                 + low_tangent * low_t
                 + high_tangent * high_t
@@ -1714,6 +1718,8 @@ class DoublyTruncatedPowerLaw(Distribution):
 
         @jax.custom_jvp
         def f(x: ArrayLike, alpha: ArrayLike, low: ArrayLike, high: ArrayLike) -> Array:
+            # 0 below the support and 1 above it, also for x < 0
+            x = jnp.clip(x, low, high)
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
 
@@ -1725,7 +1731,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 )
 
             def cdf_when_alpha_eq_neg1() -> Array:
-                return jnp.log(x / low) / jnp.log(high / low)
+                return (jnp.log(x) - jnp.log(low)) / (jnp.log(high) - jnp.log(low))
 
             cdf_val = jnp.where(
                 neq_neg1_mask,
@@ -1741,6 +1747,12 @@ class DoublyTruncatedPowerLaw(Distribution):
         ) -> tuple[Array, Array]:
             x, alpha, low, high = primals
             x_t, alpha_t, low_t, high_t = tangents
+
+            # The cdf is constant (0 or 1) outside of the support, so its tangent
+            # is masked below. Evaluate the coefficients at `high` there to keep
+            # `log(x)` finite for `x <= 0`.
+            in_support = jnp.logical_and(x >= low, x <= high)
+            x = jnp.where(in_support, x, high)
 
             log_low = jnp.log(low)
             log_high = jnp.log(high)
@@ -1765,15 +1777,15 @@ class DoublyTruncatedPowerLaw(Distribution):
                 low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
                 x_pow_one_more_alpha = jnp.power(x, one_more_alpha)
-                term1 = (
-                    x_pow_one_more_alpha * log_x - low_pow_one_more_alpha * log_low
-                ) / (high_pow_one_more_alpha - low_pow_one_more_alpha)
+                # t^(1 + alpha) * log(t) -> 0 as t -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
+                x_pow_log_x = _xlogy_zero_at_zero(x_pow_one_more_alpha, x)
+                term1 = (x_pow_log_x - low_pow_log_low) / (
+                    high_pow_one_more_alpha - low_pow_one_more_alpha
+                )
                 term2 = (
                     (x_pow_one_more_alpha - low_pow_one_more_alpha)
-                    * (
-                        high_pow_one_more_alpha * log_high
-                        - low_pow_one_more_alpha * log_low
-                    )
+                    * (high_pow_one_more_alpha * log_high - low_pow_log_low)
                 ) / jnp.square(high_pow_one_more_alpha - low_pow_one_more_alpha)
                 return term1 - term2
 
@@ -1811,24 +1823,35 @@ class DoublyTruncatedPowerLaw(Distribution):
                 return -(log_x - log_low) / (jnp.square(log_high - log_low) * high)
 
             # Including approximation for alpha = -1
+            x_tangent = jnp.where(
+                neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()
+            )
+            alpha_tangent = jnp.where(
+                neq_neg1_mask,
+                alpha_neq_neg1(neq_neg1_alpha),
+                (
+                    alpha_neq_neg1(alpha - delta_eq_neg1)
+                    + alpha_neq_neg1(alpha + delta_eq_neg1)
+                )
+                * 0.5,
+            )
+            low_tangent = jnp.where(
+                neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1()
+            )
+            high_tangent = jnp.where(
+                neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
+            )
+
+            # Mask the coefficients rather than their sum: a coefficient can be
+            # infinite (e.g. the one of `low` at `low = 0`), and inf * 0 is NaN.
+            def mask(coefficient: Array) -> Array:
+                return jnp.where(in_support, coefficient, 0.0)
+
             tangent_out = (
-                jnp.where(neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()) * x_t
-                + jnp.where(
-                    neq_neg1_mask,
-                    alpha_neq_neg1(neq_neg1_alpha),
-                    (
-                        alpha_neq_neg1(alpha - delta_eq_neg1)
-                        + alpha_neq_neg1(alpha + delta_eq_neg1)
-                    )
-                    * 0.5,
-                )
-                * alpha_t
-                + jnp.where(neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1())
-                * low_t
-                + jnp.where(
-                    neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
-                )
-                * high_t
+                mask(x_tangent) * x_t
+                + mask(alpha_tangent) * alpha_t
+                + mask(low_tangent) * low_t
+                + mask(high_tangent) * high_t
             )
 
             return primal_out, tangent_out
@@ -1867,7 +1890,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 )
 
             def icdf_alpha_eq_neg1() -> Array:
-                return jnp.power(high / low, q) * low
+                return jnp.power(jnp.divide(high, low), q) * low
 
             icdf_val = jnp.where(
                 neq_neg1_mask,
@@ -1916,13 +1939,11 @@ class DoublyTruncatedPowerLaw(Distribution):
                     high_pow_one_more_alpha - low_pow_one_more_alpha
                 )
                 term1 = jnp.power(factor0, jnp.reciprocal(one_more_alpha))
+                # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
                 term2 = (
-                    low_pow_one_more_alpha * log_low
-                    + x
-                    * (
-                        high_pow_one_more_alpha * log_high
-                        - low_pow_one_more_alpha * log_low
-                    )
+                    low_pow_log_low
+                    + x * (high_pow_one_more_alpha * log_high - low_pow_log_low)
                 ) / (one_more_alpha * factor0)
                 term3 = jnp.log(factor0) / jnp.square(one_more_alpha)
                 return term1 * (term2 - term3)
@@ -1998,7 +2019,9 @@ class DoublyTruncatedPowerLaw(Distribution):
     ) -> Array:
         assert is_prng_key(key)
         assert key is not None
-        u = random.uniform(key, sample_shape + self.batch_shape)
+        # avoid u = 0, where the icdf gradients are 0 / 0 at low = 0
+        finfo = jnp.finfo(jnp.result_type(float))
+        u = random.uniform(key, sample_shape + self.batch_shape, minval=finfo.tiny)
         samples = self.icdf(u)
         return samples
 

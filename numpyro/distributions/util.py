@@ -13,7 +13,6 @@ import numpy as np
 
 import jax
 from jax import Array, jit, lax, random, vmap
-from jax.core import Tracer
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
 from jax.scipy.special import digamma
@@ -298,7 +297,7 @@ def _multinomial(key, p, n, n_max, shape=()):
 
 def multinomial(key, p, n, shape=(), total_count_max=None):
     if total_count_max is None:
-        if isinstance(n, Tracer):
+        if not not_jax_tracer(n):
             raise ValueError(
                 "Please specify total_count_max in Multinomial distribution."
             )
@@ -350,8 +349,10 @@ def binary_cross_entropy_with_logits(x, y):
 def _reshape(x, shape):
     if isinstance(x, (int, float, np.ndarray, np.generic)):
         return np.reshape(x, shape)
-    else:
-        return jnp.reshape(x, shape)
+    # JAX arrays, and array-like pytrees that define their own reshape
+    if hasattr(x, "reshape"):
+        return x.reshape(shape)
+    return jnp.reshape(x, shape)
 
 
 def promote_to_inexact(value: ArrayLike) -> ArrayLike:
@@ -449,7 +450,7 @@ def cholesky_update(L, x, coef=1):
         wj = w[..., j]
         gamma = b * Dj + coef * jnp.square(wj)
         Dj_new = gamma / b
-        b = gamma / Dj_new
+        b = gamma / Dj
 
         # update vectors w and L_j
         w = w - wj[..., None] * L_j
@@ -584,10 +585,17 @@ def betaincinv(a, b, y):
         ) from e
 
     dtype = jnp.result_type(float)
+    y = jnp.array(y, dtype=dtype)
+    # TFP skips its root search when its y, or 1 - y after its symmetry step,
+    # equals the 0.5 bracket edge (tensorflow/probability#2034). 1 - y rounds to
+    # 0.5 for y = 0.5 and for the float just below it, so move both up. In float64,
+    # TFP does not converge for a == b < 1 within ~1e-9 of 0.5, so the shift there
+    # is 1e-9 instead of eps. Remove this once TFP is fixed.
+    y = jnp.where(1 - y == 0.5, y + max(1e-9, float(jnp.finfo(dtype).eps)), y)
     return tfp_special.betaincinv(
         jnp.array(a, dtype=dtype),
         jnp.array(b, dtype=dtype),
-        jnp.array(y, dtype=dtype),
+        y,
     )
 
 
@@ -728,8 +736,9 @@ def periodic_repeat(x, size, dim):
         dim -= jnp.ndim(x)
 
     period = jnp.shape(x)[dim]
-    repeats = (size + period - 1) // period
-    result = jnp.repeat(x, repeats, axis=dim)
+    repeats = [1] * jnp.ndim(x)
+    repeats[dim] = (size + period - 1) // period
+    result = jnp.tile(x, repeats)
     result = result[(Ellipsis, slice(None, size)) + (slice(None),) * (-1 - dim)]
     return result
 
@@ -747,12 +756,19 @@ def safe_normalize(x, *, p=2):
     """
     assert isinstance(p, (float, int))
     assert p >= 0
-    norm = jnp.linalg.norm(x, p, axis=-1, keepdims=True)
-    x = x / jnp.clip(norm, jnp.finfo(x.dtype).tiny)
-    # Avoid the singularity.
-    mask = jnp.all(x == 0, axis=-1, keepdims=True)
-    x = jnp.where(mask, x.shape[-1] ** (-1 / p), x)
-    return x
+    x = jnp.asarray(x)
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        x = x.astype(jnp.result_type(float))
+    # Avoid the singularity in both forward values and reverse/forward-mode autodiff,
+    # and rescale by max(|x|) so small float32 vectors do not underflow ||x||_p to 0.
+    is_zero = jnp.all(x == 0, axis=-1, keepdims=True)
+    safe_x = jnp.where(is_zero, jnp.ones_like(x), x)
+    scale = lax.stop_gradient(jnp.max(jnp.abs(safe_x), axis=-1, keepdims=True))
+    scaled = safe_x / scale
+    norm = jnp.linalg.norm(scaled, p, axis=-1, keepdims=True)
+    normed = scaled / norm
+    fallback = jnp.full_like(x, x.shape[-1] ** (-1 / p))
+    return jnp.where(is_zero, fallback, normed)
 
 
 def is_prng_key(key):

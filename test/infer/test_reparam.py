@@ -7,7 +7,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from jax import jacobian, lax, random
+from jax import jacobian, jit, lax, random
 import jax.numpy as jnp
 
 import numpyro
@@ -167,6 +167,13 @@ def dirichlet_categorical(data):
     return p_latent
 
 
+def plated_first_site(dim):
+    # the first latent site is inside a plate
+    with numpyro.plate("D", dim):
+        x = numpyro.sample("x", dist.Gamma(2.0, 1.0))
+    numpyro.sample("y", dist.Normal(x.sum(), 1.0))
+
+
 def test_neals_funnel_smoke():
     dim = 10
 
@@ -197,6 +204,7 @@ def test_neals_funnel_smoke():
     [
         (neals_funnel, {"dim": 10}),
         (dirichlet_categorical, {"data": np.ones(10, dtype=np.int32)}),
+        (plated_first_site, {"dim": 3}),
     ],
 )
 def test_reparam_log_joint(model, kwargs):
@@ -591,3 +599,12 @@ def test_time_reparam_positive_support(reparam_cls, kwargs, suffix):
         return mcmc.get_samples()["x"].mean(0)
 
     assert_allclose(run({"x": reparam}), run({}), atol=0.15)
+
+
+def test_loc_scale_traced_centered():
+    @jit
+    def f(centered):
+        reparam = LocScaleReparam(centered)
+        return reparam.centered
+
+    assert f(jnp.array(0.5)) == 0.5

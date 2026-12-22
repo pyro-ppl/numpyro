@@ -136,7 +136,7 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
                     **self._kernel_kwargs,
                 )
                 # Uncalibrated... kernels have to used inside MetropolisHastings, see
-                # https://www.tensorflow.org/probability/api_docs/python/tfp/substrates/jax/mcmc/UncalibratedLangevin
+                # https://www.tensorflow.org/probability/api_docs/python/tfp/mcmc/UncalibratedLangevin
                 if self.kernel_class.__name__.startswith("Uncalibrated"):
                     kernel = tfp.mcmc.MetropolisHastings(kernel)
                 self._init_fn, self._sample_fn = _extract_kernel_functions(kernel)
@@ -233,7 +233,7 @@ for _name, _Kernel in tfp.mcmc.__dict__.items():
     locals()[_name] = _PyroKernel
 
     _PyroKernel.__doc__ = """
-    Wraps `{}.{} <https://www.tensorflow.org/probability/api_docs/python/tfp/substrates/jax/mcmc/{}>`_
+    Wraps `{}.{} <https://www.tensorflow.org/probability/api_docs/python/tfp/mcmc/{}>`_
     with :class:`~numpyro.contrib.tfp.mcmc.TFPKernel`. The first argument `target_log_prob_fn`
     in TFP kernel construction is replaced by either `model` or `potential_fn`.
     """.format(_Kernel.__module__, _Kernel.__name__, _Kernel.__name__)

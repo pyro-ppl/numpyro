@@ -8,6 +8,7 @@ import inspect
 from itertools import product
 import math
 import os
+import sys
 from typing import Callable, get_args, get_origin, get_type_hints
 
 import numpy as np
@@ -714,6 +715,7 @@ CONTINUOUS = [
     T(dist.Laplace, 0.0, 1.0),
     T(dist.Laplace, 0.5, np.array([1.0, 2.5])),
     T(dist.Laplace, np.array([1.0, -0.5]), np.array([2.3, 3.0])),
+    T(dist.Laplace, np.array([1.0, -0.5]), 2.0),
     T(dist.LKJ, 2, 0.5, "onion"),
     T(dist.LKJ, 5, np.array([0.5, 1.0, 2.0]), "cvine"),
     T(dist.LKJCholesky, 2, 0.5, "onion"),
@@ -899,6 +901,12 @@ CONTINUOUS = [
         np.arange(6, dtype=np.float32).reshape((3, 2)),
         np.array([1.0, 2.0, 3.0], dtype=np.float32),
     ),
+    T(
+        dist.LowRankMultivariateNormal,
+        np.zeros(2),
+        np.array([[[1.0], [0.0]], [[0.5], [1.0]]]),
+        np.array([1.0, 1.0]),
+    ),
     T(dist.Normal, 0.0, 1.0),
     T(dist.Normal, 1.0, np.array([1.0, 2.0])),
     T(dist.Normal, np.array([0.0, 1.0]), np.array([[1.0], [2.0]])),
@@ -909,6 +917,8 @@ CONTINUOUS = [
     T(dist.RelaxedBernoulliLogits, np.array([1.0, 3.0]), np.array([3.0, 8.0])),
     T(dist.SoftLaplace, 1.0, 1.0),
     T(dist.SoftLaplace, np.array([-1.0, 50.0]), np.array([4.0, 100.0])),
+    T(dist.SoftLaplace, np.array([-1.0, 50.0]), 4.0),
+    T(dist.SoftLaplace, 1.0, np.array([0.5, 2.0])),
     T(dist.StudentT, 1.0, 1.0, 0.5),
     T(dist.StudentT, 2.0, np.array([1.0, 2.0]), 2.0),
     T(dist.StudentT, np.array([3.0, 5.0]), np.array([[1.0], [2.0]]), 2.0),
@@ -1889,6 +1899,7 @@ def test_entropy_samples(jax_dist, sp_dist, params):
         actual = jax_dist.entropy()
     except NotImplementedError:
         pytest.skip(reason=f"distribution {jax_dist} does not implement `entropy`")
+    assert jnp.shape(actual) == jax_dist.batch_shape
 
     samples = jax_dist.sample(jax.random.key(8), (1000,))
     neg_log_probs = -jax_dist.log_prob(samples)
@@ -1952,6 +1963,83 @@ def test_doubly_truncated_power_law_cdf_high_gradient(alpha, jit, batched_high):
         perturbations
     ).reshape(high.shape) / (2 * eps)
     assert_allclose(actual_grad(high), expected_grad, rtol=3e-3, atol=1e-4)
+
+
+@pytest.mark.parametrize("alpha", [-0.5, 0.0, 0.7, 2.0])
+def test_doubly_truncated_power_law_zero_low(alpha):
+    high = 5.0
+    value = np.array([0.0, 1.0, 2.0, 5.0])
+    d = dist.DoublyTruncatedPowerLaw(alpha, 0.0, high)
+    assert_allclose(d.cdf(value), (value / high) ** (1.0 + alpha), rtol=1e-6)
+
+    def fn(value, alpha, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, 0.0, high).cdf(value)
+
+    inside = 2.0
+    grads = jax.grad(fn, argnums=(0, 1, 2))(inside, alpha, high)
+    ratio = inside / high
+    expected = (
+        (1.0 + alpha) * inside**alpha / high ** (1.0 + alpha),
+        ratio ** (1.0 + alpha) * np.log(ratio),
+        -(1.0 + alpha) * ratio ** (1.0 + alpha) / high,
+    )
+    assert_allclose(grads, expected, rtol=1e-5)
+
+    # the alpha gradient of log_prob was also NaN at low = 0
+    log_prob_grad = jax.grad(
+        lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).log_prob(inside)
+    )(alpha)
+    assert_allclose(
+        log_prob_grad, np.log(inside) + 1.0 / (1.0 + alpha) - np.log(high), rtol=1e-5
+    )
+
+    # icdf (and hence sample) at low = 0
+    q = 0.4
+    expected_icdf = high * q ** (1.0 / (1.0 + alpha))
+    assert_allclose(d.icdf(q), expected_icdf, rtol=1e-6)
+    sample = d.sample(random.key(0), (10,))
+    assert np.all((sample >= 0.0) & (sample <= high))
+    icdf_grad = jax.grad(lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).icdf(q))(
+        alpha
+    )
+    assert_allclose(
+        icdf_grad, -np.log(q) / (1.0 + alpha) ** 2 * expected_icdf, rtol=1e-5
+    )
+
+    # second derivatives in alpha at low = 0, as used by AutoLaplaceApproximation
+    def hessian(method, value):
+        return jax.hessian(
+            lambda a: getattr(dist.DoublyTruncatedPowerLaw(a, 0.0, high), method)(value)
+        )(alpha)
+
+    one_more_alpha = 1.0 + alpha
+    assert_allclose(hessian("log_prob", inside), -1.0 / one_more_alpha**2, rtol=1e-4)
+    assert_allclose(
+        hessian("cdf", inside), ratio**one_more_alpha * np.log(ratio) ** 2, rtol=1e-4
+    )
+    assert_allclose(
+        hessian("icdf", q),
+        expected_icdf
+        * (2.0 * np.log(q) / one_more_alpha**3 + np.log(q) ** 2 / one_more_alpha**4),
+        rtol=1e-4,
+    )
+
+
+@pytest.mark.parametrize(
+    "alpha, low", [(-1.0, 1.0), (-1.5, 1.0), (0.7, 1.0), (-0.5, 0.0)]
+)
+@pytest.mark.parametrize("value", [-1.0, 0.0, 0.5, 6.0])
+def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, low, value):
+    high = 5.0
+    if low <= value <= high:
+        pytest.skip("value is inside the support")
+
+    def fn(value, alpha, low, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, low, high).cdf(value)
+
+    assert fn(value, alpha, low, high) == (value > high)
+    grads = jax.grad(fn, argnums=(0, 1, 2, 3))(value, alpha, low, high)
+    assert_allclose(grads, np.zeros(4))
 
 
 def test_categorical_logits_issue_reproducer():
@@ -2595,8 +2683,6 @@ def test_log_prob_gradient(jax_dist, sp_dist, params):
             params[i], dist.Distribution
         ):  # skip taking grad w.r.t. base_dist
             continue
-        if jax_dist is dist.DoublyTruncatedPowerLaw and i != 0:
-            continue
         if params[i] is None or jnp.result_type(params[i]) in (jnp.int32, jnp.int64):
             continue
         actual_grad = jax.grad(fn, i)(*params)
@@ -2765,6 +2851,14 @@ def test_numpy_inputs_to_widened_constructors(make_dist):
     d = make_dist()
     sample = d.sample(random.PRNGKey(0))
     assert jnp.isfinite(d.log_prob(sample)).all()
+
+
+def test_dense_car_without_scipy(monkeypatch):
+    # scipy is not a dependency (jax >= 0.12.2 dropped it); dense CAR must not need it.
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    adj = np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
+    d = dist.CAR(np.zeros(3), 0.5, np.array(1.0), adj)
+    assert jnp.isfinite(d.log_prob(d.sample(random.PRNGKey(0))))
 
 
 @pytest.mark.parametrize(
@@ -3246,6 +3340,46 @@ def test_validate_args_of_derived_parameter_under_jit():
             np.array([[True, True], [False, False]]),
         ),
         (
+            constraints.cat(
+                [constraints.real_vector, constraints.positive], dim=-1, lengths=[2, 1]
+            ),
+            np.array([[0.0, 1.0, 2.0], [np.nan, 1.0, 2.0], [0.0, 1.0, -1.0]]),
+            np.array([True, False, False]),
+        ),
+        (
+            constraints.cat(
+                [constraints.simplex, constraints.simplex], dim=-1, lengths=[2, 2]
+            ),
+            np.array([[0.5, 0.5, 0.3, 0.7], [0.5, 0.5, 0.3, 0.6]]),
+            np.array([True, False]),
+        ),
+        (
+            constraints.cat(
+                [constraints.real_vector, constraints.positive], dim=-2, lengths=[1, 2]
+            ),
+            np.array([[0.0, 1.0], [1.0, 2.0], [-1.0, 2.0]]),
+            np.array([True, True, False]),
+        ),
+        (
+            constraints.cat(
+                [constraints.real_vector, constraints.positive], dim=0, lengths=[1, 2]
+            ),
+            np.array([[0.0, 1.0], [1.0, 2.0], [-1.0, 2.0]]),
+            np.array([True, True, False]),
+        ),
+        (
+            constraints.cat(
+                [constraints.real_matrix, constraints.positive], dim=-2, lengths=[1, 2]
+            ),
+            np.array(
+                [
+                    [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]],
+                    [[1.0, 1.0], [1.0, 1.0], [1.0, -1.0]],
+                ]
+            ),
+            np.array([True, False]),
+        ),
+        (
             constraints.corr_cholesky,
             np.array([[[1, 0], [0, 1]], [[1, 0.1], [0, 1]]]),
             np.array([True, False]),
@@ -3308,6 +3442,11 @@ def test_validate_args_of_derived_parameter_under_jit():
             constraints.positive_definite,
             np.array([[[2.0, 0.4], [0.3, 2.0]], [[1.0, 0.1], [0.1, 0.0]]]),
             np.array([False, False]),
+        ),
+        (
+            constraints.positive_definite_circulant_vector,
+            np.array([[2, 0.5, 0, 0.5], [1, 0.5, 0, 0], [0.5, 0.5, 0, 0.5]]),
+            np.array([True, False, False]),
         ),
         (constraints.positive_integer, 3, True),
         (
@@ -3409,6 +3548,25 @@ def test_zero_sum_support_of_samples(scale, event_shape):
     mask = d.support(samples)
     assert jnp.shape(mask) == (100,)
     assert jnp.all(mask)
+
+
+def test_cat_constraint_validated_transformed_distribution():
+    transform = transforms.CatTransform(
+        [
+            transforms.IndependentTransform(transforms.AffineTransform(0.0, 2.0), 1),
+            transforms.ExpTransform(),
+        ],
+        dim=-1,
+        lengths=[2, 1],
+    )
+    distribution = dist.TransformedDistribution(
+        dist.Normal(jnp.zeros(3), 1.0).to_event(1), transform, validate_args=True
+    )
+    x = jnp.array([[0.1, 0.2, 0.3], [-0.4, 0.5, -0.2]])
+    y = transform(x)
+    expected = -0.5 * (jnp.sum(x**2, axis=-1) + 3 * math.log(2 * math.pi))
+    expected -= 2 * math.log(2) + x[..., -1]
+    assert_allclose(distribution.log_prob(y), expected, rtol=1e-6)
 
 
 def test_cat_constraint_pytree_and_validation():
@@ -4466,10 +4624,7 @@ def test_kl_univariate(shape, p_dist, q_dist):
                 params[k] = np.exp(np.random.normal(size=shape))
             else:
                 raise ValueError(f"Missing pattern for param {k}.")
-        d = dist_class(**params)
-        if dist_class is dist.Kumaraswamy:
-            d.KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 1000
-        return d
+        return dist_class(**params)
 
     p = make_dist(p_dist)
     q = make_dist(q_dist)
@@ -4477,6 +4632,54 @@ def test_kl_univariate(shape, p_dist, q_dist):
     x = p.sample(random.key(0), (10000,)).copy()
     expected = jnp.mean((p.log_prob(x) - q.log_prob(x)), 0)
     assert_allclose(actual, expected, rtol=0.05)
+
+
+@pytest.mark.parametrize("q", [[0.5, 0.5, 0.0], [0.25, 0.25, 0.5]])
+def test_kl_categorical_masked_logit_grad(q):
+    def loss(x):
+        probs = jax.nn.softmax(jnp.array([x, 0.0, -jnp.inf]))
+        return kl_divergence(dist.Categorical(probs), dist.Categorical(jnp.array(q)))
+
+    x = math.log(3.0)
+    value, derivative = jax.value_and_grad(loss)(x)
+    assert_allclose(value, osp.entropy([0.75, 0.25, 0.0], q), rtol=1e-6)
+    # The masked logit never contributes. Since q[0] == q[1], dKL/dx = x p0 p1.
+    assert_allclose(derivative, x * 0.75 * 0.25, rtol=1e-6)
+
+
+def test_kl_categorical_support_mismatch():
+    p = dist.Categorical(jnp.array([[1.0, 0.0], [0.5, 0.5]]))
+    q = dist.Categorical(jnp.array([1.0, 0.0]))
+    assert_array_equal(kl_divergence(p, q), [0.0, jnp.inf])
+
+
+def test_kl_kumaraswamy_beta_reference_values():
+    # Reference values from adaptive quadrature in 50-digit arithmetic (mpmath).
+    # Kumaraswamy(1, 1) is Uniform(0, 1). A small concentration0 makes the
+    # series expansion of E[log(1 - X)] converge slowly, so a truncated series
+    # underestimates these by 7-70%.
+    params = np.array(
+        [
+            [1.0, 1.0, 2.0, 5.0],
+            [1.5, 0.9, 1.3, 2.2],
+            [0.5, 0.5, 2.0, 2.0],
+            [5.0, 0.2, 1.0, 1.5],
+            [10.0, 10.0, 3.0, 3.0],
+        ]
+    )
+    expected = np.array(
+        [1.5988026183, 0.7534339436, 1.1701621257, 6.6196577039, 1.1635868586]
+    )
+    a, b, alpha, beta = params.T
+
+    def kl(a, b, alpha, beta):
+        return kl_divergence(dist.Kumaraswamy(a, b), dist.Beta(alpha, beta))
+
+    assert_allclose(kl(a, b, alpha, beta), expected, rtol=1e-5)
+    grads = jax.grad(lambda *args: kl(*args).sum(), argnums=(0, 1, 2, 3))(
+        a, b, alpha, beta
+    )
+    assert all(np.all(np.isfinite(g)) for g in grads)
 
 
 @pytest.mark.parametrize("shape", [(3, 2, 10), (3, 2, 11), (10,), (11,)], ids=str)
@@ -4946,6 +5149,57 @@ def test_consistent_pytree() -> None:
 
     # Run scan which validates that pytree structures are consistent.
     jax.lax.scan(lambda *_: (make_dist(), None), init, jnp.arange(7))
+
+
+@pytest.mark.parametrize(
+    "cls, data_fields, aux_fields",
+    [
+        (
+            dist.Normal,
+            ("loc", "scale"),
+            ("_validate_args", "_batch_shape", "_event_shape"),
+        ),
+        # NegativeBinomial2 and its base GammaPoisson both declare "concentration"
+        (
+            dist.NegativeBinomial2,
+            ("concentration", "rate", "_gamma"),
+            ("_validate_args", "_batch_shape", "_event_shape"),
+        ),
+        (
+            dist.CAR,
+            ("loc", "correlation", "conditional_precision", "adj_matrix"),
+            (
+                "_validate_args",
+                "is_sparse",
+                "adj_matrix",
+                "_batch_shape",
+                "_event_shape",
+            ),
+        ),
+        (
+            dist.MaskedDistribution,
+            ("base_dist", "_mask"),
+            (
+                "_validate_args",
+                "_mask",
+                "has_enumerate_support",
+                "_batch_shape",
+                "_event_shape",
+            ),
+        ),
+    ],
+)
+def test_pytree_fields_follow_mro_order(cls, data_fields, aux_fields):
+    """Pytree fields come out in MRO order (subclass fields first), deduplicated.
+
+    The order must not depend on the string hash seed: a distribution then
+    flattens identically in every process, so JAX's persistent compilation
+    cache can reuse the programs jit lowers from it. The expected tuples pin
+    the whole flattened layout, so adding a field to one of these classes
+    fails this test; that is expected, and updating the tuple is the fix.
+    """
+    assert cls.gather_pytree_data_fields() == data_fields
+    assert cls.gather_pytree_aux_fields() == aux_fields
 
 
 def test_distribution_repr():
@@ -5925,6 +6179,15 @@ def test_uniform_log_prob_outside_support():
         d.log_prob(-0.5)
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
+def test_sparse_poisson_log_prob_at_max_count(dtype):
+    counts = jnp.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
+    rate = jnp.array([[100.0], [200.0]])
+    actual = dist.Poisson(rate, is_sparse=True).log_prob(counts)
+    expected = dist.Poisson(rate).log_prob(counts)
+    assert_allclose(actual, expected, rtol=1e-5)
+
+
 @pytest.mark.parametrize("rate", [0, 1, 2, 5, 10, 1e-6, 1e2])
 @pytest.mark.parametrize("value", [0, 1, 2, 5, 10])
 def test_poisson_dtype_consistency(rate, value):
@@ -6221,7 +6484,11 @@ def test_right_truncated_gamma_log_prob(concentration, rate, high):
 def test_truncated_gamma_normalized(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     integral, _ = osp_integrate.quad(
-        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))), low, high, limit=200
+        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))),
+        low,
+        high,
+        limit=200,
+        epsrel=1e-6,
     )
     assert_allclose(integral, 1.0, atol=1e-5)
 
@@ -6264,8 +6531,12 @@ def test_truncated_gamma_sample(concentration, rate, low, high):
 def test_truncated_gamma_moments(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     pdf = lambda x: float(jnp.exp(d.log_prob(jnp.array(x))))  # noqa: E731
-    mean, _ = osp_integrate.quad(lambda x: x * pdf(x), low, high, limit=200)
-    second, _ = osp_integrate.quad(lambda x: x * x * pdf(x), low, high, limit=200)
+    mean, _ = osp_integrate.quad(
+        lambda x: x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
+    second, _ = osp_integrate.quad(
+        lambda x: x * x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
     assert_allclose(d.mean, mean, rtol=1e-4)
     assert_allclose(d.variance, second - mean**2, rtol=1e-3)
 
@@ -6798,3 +7069,13 @@ def test_poisson_cdf_support_limits(rate, compiled):
     expected[finite] = -osp.poisson.pmf(np.floor(np.asarray(values)[finite]), rate)
     assert_allclose(derivative, expected, atol=1e-6)
     assert jnp.isnan(dist.Poisson(rate).cdf(jnp.nan))
+
+
+def test_beta_icdf_median():
+    # Just below 0.5, TFP's symmetry step rounds 1 - q back to 0.5.
+    half = jnp.array(0.5)
+    q = jnp.stack([half, jnp.nextafter(half, 0.0)])
+    d = dist.Beta(0.5, 0.3)
+    expected = osp.beta(0.5, 0.3).ppf(np.asarray(q))
+    assert_allclose(d.icdf(q), expected, rtol=1e-4)
+    assert_allclose(vmap(grad(d.icdf))(q), jnp.exp(-d.log_prob(expected)), rtol=1e-4)

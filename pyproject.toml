@@ -28,8 +28,8 @@ dependencies = [
 ]
 
 [project.urls]
-Changelog = "https://github.com/pyro-ppl/numpyro/blob/main/CHANGELOG.md"
-Discussion = "https://github.com/pyro-ppl/numpyro/discussions"
+Changelog = "https://github.com/pyro-ppl/numpyro/releases"
+Discussion = "https://forum.pyro.ai"
 Homepage = "https://github.com/pyro-ppl/numpyro"
 Issues = "https://github.com/pyro-ppl/numpyro/issues"
 
@@ -257,3 +257,7 @@ respect-ignore-files = true
 
 [tool.uv.sources]
 funsor = { git = "https://github.com/pyro-ppl/funsor.git" }
+# shortcut: flax 0.12.12 imports `jax._src.tree_util._registry`, removed in jax 0.12.2;
+# this is v0.12.12 plus the fix (google/flax#5640). Drop once a newer flax is on PyPI.
+# Python 3.11 resolves jax < 0.11 and an older flax from PyPI, which are compatible.
+flax = { git = "https://github.com/google/flax.git", rev = "b3243f77ac3bb4a83c490357ff8a6b0444836adb", marker = "python_version >= '3.12'" }

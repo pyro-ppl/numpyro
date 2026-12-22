@@ -144,7 +144,7 @@ def autocovariance(x: NDArray, axis: int = 0, bias: bool = True) -> NDArray:
     """
     # Ref: https://en.wikipedia.org/wiki/Autocorrelation#Efficient_computation
     # Adapted from Stan implementation
-    # https://github.com/stan-dev/math/blob/develop/stan/math/prim/mat/fun/autocorrelation.hpp
+    # https://github.com/stan-dev/math/blob/develop/stan/math/prim/fun/autocorrelation.hpp
     N = x.shape[axis]
     M = _fft_next_fast_len(N)
     M2 = 2 * M
@@ -189,6 +189,13 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
        Charles J. Geyer
     2. *Stan Reference Manual version 2.18*,
        Stan Development Team
+    3. *Rank-normalization, folding, and localization: An improved R-hat for
+       assessing convergence of MCMC*, Aki Vehtari, Andrew Gelman, Daniel
+       Simpson, Bob Carpenter, Paul-Christian Bürkner (2021), arXiv:1903.08008
+
+    As in Stan, the effective sample size is capped at :math:`N \\log_{10} N`,
+    where :math:`N` is the total number of draws [3], and it is ``nan`` if all
+    draws are equal or any draw is not finite.
 
     :param numpy.ndarray x: the input array.
     :param bias: whether to use a biased estimator of the autocovariance.
@@ -204,24 +211,39 @@ def effective_sample_size(x: NDArray, bias: bool = True) -> NDArray:
 
     # find autocorrelation at lag k (from Stan reference)
     var_within, var_estimator = _compute_chain_variance_stats(x)
-    rho_k = 1.0 - (var_within - gamma_k_c.mean(axis=0)) / var_estimator
+    # equal draws give 0/0 here; n_eff is set to nan for them below
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rho_k = 1.0 - (var_within - gamma_k_c.mean(axis=0)) / var_estimator
     # correlation at lag 0 is always 1
     rho_k[0] = 1.0
 
     # initial positive sequence (formula 1.18 in [1]) applied for autocorrelation
-    Rho_k = rho_k[:-1:2, ...] + rho_k[1::2, ...]
+    # as in Stan, the last pair ends at lag N - 3 (N even) or N - 4 (N odd)
+    num_pairs = max((rho_k.shape[0] - 2) // 2, 1)
+    rho_even = rho_k[: 2 * num_pairs : 2]
+    Rho_k = rho_even + rho_k[1 : 2 * num_pairs : 2]
+    is_positive = Rho_k > 0
+    last = np.where(is_positive.all(axis=0), num_pairs - 1, is_positive.argmin(axis=0))
 
-    # initial monotone (decreasing) sequence
-    Rho_init = Rho_k[:1]
-    Rho_k = np.concatenate(
-        [
-            Rho_init,
-            np.minimum.accumulate(np.clip(Rho_k[1:, ...], 0, None), axis=0),
-        ],
-        axis=0,
-    )
+    # initial monotone (decreasing) sequence, summed up to the first non-positive pair
+    Rho_monotone = np.minimum.accumulate(Rho_k, axis=0)
+    index = np.arange(num_pairs).reshape((-1,) + (1,) * last.ndim)
+    Rho_sum = np.where(index < last, Rho_monotone, 0.0).sum(axis=0)
 
-    tau = -1.0 + 2.0 * Rho_k.sum(axis=0)
+    # Geyer's truncated estimator, improved as in Stan for antithetic chains
+    rho_even_last = np.take_along_axis(rho_even, last[None], axis=0)[0]
+    Rho_last = np.take_along_axis(Rho_k, last[None], axis=0)[0]
+    tau = -1.0 + 2.0 * Rho_sum
+    tau = tau + np.where((rho_even_last > 0) | (Rho_last >= 0), rho_even_last, 0.0)
+    # as in Stan, tau = 2 if the first pair is not positive or N < 6
+    tau = np.where(last == 0, 2.0, tau)
+    # as in Stan, n_eff is undefined if all draws are equal or a draw is not
+    # finite; compare the draws too, as rounding in the mean can leave equal
+    # draws with a tiny positive variance
+    is_varying = x.max(axis=(0, 1)) > x.min(axis=(0, 1))
+    tau = np.where((var_estimator > 0) & is_varying, tau, np.nan)
+    # as in Stan, cap n_eff at N log10(N) so that tau stays positive
+    tau = np.maximum(tau, 1.0 / np.log10(np.prod(x.shape[:2])))
     n_eff = np.prod(x.shape[:2]) / tau
     return n_eff
 
@@ -239,13 +261,16 @@ def hpdi(x: NDArray, prob: float = 0.90, axis: int = 0) -> NDArray:
     interval with probability mass ``prob``.
 
     :param numpy.ndarray x: the input array.
-    :param float prob: the probability mass of samples within the interval.
+    :param float prob: the probability mass of samples within the interval,
+        in ``(0, 1]``.
     :param int axis: the dimension to calculate hpdi.
     :return: Array containing the lower and upper bounds of the HPDI along
         the specified axis. The output has the same shape as ``x`` except
         that the size along ``axis`` is 2 (lower bound first, upper bound second).
     :rtype: numpy.ndarray
     """
+    if not 0 < prob <= 1:
+        raise ValueError("Expected `prob` to be in (0, 1], but got {}.".format(prob))
     x = np.swapaxes(_bool_to_int(x), axis, 0)
     sorted_x = np.sort(x, axis=0)
     hpd_left, hpd_right = _hpdi_of_sorted(sorted_x, prob)
@@ -258,7 +283,8 @@ def _hpdi_of_sorted(sorted_x: NDArray, prob: float) -> tuple[NDArray, NDArray]:
     # compute the hpdi bounds of samples already sorted along axis 0; both
     # bounds are returned with a leading axis of size 1
     mass = sorted_x.shape[0]
-    index_length = int(prob * mass)
+    # each candidate interval covers index_length + 1 draws, so prob=1 needs mass - 1
+    index_length = min(int(prob * mass), mass - 1)
     intervals_left = sorted_x[: (mass - index_length)]
     intervals_right = sorted_x[index_length:]
     intervals_length = intervals_right - intervals_left
@@ -266,6 +292,11 @@ def _hpdi_of_sorted(sorted_x: NDArray, prob: float) -> tuple[NDArray, NDArray]:
     index_end = index_start + index_length
     hpd_left = np.take_along_axis(sorted_x, index_start[None, ...], axis=0)
     hpd_right = np.take_along_axis(sorted_x, index_end[None, ...], axis=0)
+    has_nan = np.isnan(sorted_x[-1:])
+    if np.any(has_nan):
+        nan = sorted_x.dtype.type(np.nan)
+        hpd_left = np.where(has_nan, nan, hpd_left)
+        hpd_right = np.where(has_nan, nan, hpd_right)
     return hpd_left, hpd_right
 
 
@@ -325,13 +356,22 @@ def _weighted_stats(
         right = np.searchsorted(cw, cw_before + prob + tol, side="right")
         valid = right < n
         lengths = np.where(valid, xs[np.minimum(right, n - 1)] - xs, np.inf)
-        start = int(np.argmin(lengths)) if valid.any() else 0
-        hpd[:, k] = xs[start], xs[min(right[start], n - 1)]
+        if valid.any():
+            start = int(np.argmin(lengths))
+            hpd[:, k] = xs[start], xs[min(right[start], n - 1)]
+        else:
+            # prob is (numerically) 1: span the draws with positive weight
+            support = np.flatnonzero(sorted_w[:, k] > 0)
+            hpd[:, k] = xs[support[0]], xs[support[-1]]
 
     sample_shape = x.shape[1:]
+    has_nan = np.isnan(sorted_x[-1].reshape(sample_shape))
     median = median.reshape(sample_shape)
-    median = np.where(np.isnan(sorted_x[-1].reshape(sample_shape)), np.nan, median)
-    return mean, std, median, hpd.reshape((2,) + sample_shape)
+    hpd = hpd.reshape((2,) + sample_shape)
+    if np.any(has_nan):
+        median = np.where(has_nan, dtype.type(np.nan), median)
+        hpd = np.where(has_nan[None, ...], hpd.dtype.type(np.nan), hpd)
+    return mean, std, median, hpd
 
 
 def summary(
@@ -356,7 +396,8 @@ def summary(
     :param samples: a collection of input samples with left most dimension is chain
         dimension and second to left most dimension is draw dimension.
     :type samples: dict or numpy.ndarray
-    :param float prob: the probability mass of samples within the HPDI interval.
+    :param float prob: the probability mass of samples within the HPDI interval,
+        in ``(0, 1]``.
     :param bool group_by_chain: If True, each variable in `samples` will be treated
         as having shape `num_chains x num_samples x sample_shape`. Otherwise, the
         corresponding shape will be `num_samples x sample_shape` (i.e. without
@@ -365,6 +406,8 @@ def summary(
         draws, with shape `num_chains x num_samples` if `group_by_chain` is True
         and `num_samples` otherwise.
     """
+    if not 0 < prob <= 1:
+        raise ValueError("Expected `prob` to be in (0, 1], but got {}.".format(prob))
     if not group_by_chain:
         samples = jax.tree.map(lambda x: x[None, ...], samples)
         if log_weights is not None:
@@ -451,7 +494,8 @@ def print_summary(
     :param samples: a collection of input samples with left most dimension is chain
         dimension and second to left most dimension is draw dimension.
     :type samples: dict or numpy.ndarray
-    :param float prob: the probability mass of samples within the HPDI interval.
+    :param float prob: the probability mass of samples within the HPDI interval,
+        in ``(0, 1]``.
     :param bool group_by_chain: If True, each variable in `samples` will be treated
         as having shape `num_chains x num_samples x sample_shape`. Otherwise, the
         corresponding shape will be `num_samples x sample_shape` (i.e. without
