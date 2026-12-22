@@ -1122,6 +1122,14 @@ def test_SA_chain_gradient_free(num_chains):
     mcmc.run(random.key(0))
 
 
+def test_non_integer_mcmc_arguments():
+    def model():
+        numpyro.sample("x", dist.Normal())
+
+    with pytest.raises(TypeError):
+        MCMC(NUTS(model), num_warmup=5, num_samples=10.0)
+
+
 @pytest.mark.parametrize("event_shape", [(), (2,)])
 def test_SA_vectorized_chains(event_shape):
     def model(mean):
