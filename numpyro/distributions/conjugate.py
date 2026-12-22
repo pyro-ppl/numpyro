@@ -249,7 +249,7 @@ class BetaNegativeBinomial(Distribution):
 
         It uses :class:`~numpyro.distributions.continuous.Beta` to generate samples
         from the Beta distribution and
-        :class:`~numpyro.distributions.discrete.NegativeBinomialProbs` to generate samples
+        :class:`~numpyro.distributions.conjugate.NegativeBinomialProbs` to generate samples
         from the Negative Binomial distribution.
         """
         assert key is not None
@@ -540,7 +540,7 @@ class GammaPoisson(Distribution):
 
         It uses :class:`~numpyro.distributions.continuous.Gamma` to generate samples
         from the Gamma distribution and
-        :class:`~numpyro.distributions.continuous.Poisson` to generate samples from the
+        :class:`~numpyro.distributions.discrete.Poisson` to generate samples from the
         Poisson distribution.
         """
         assert key is not None

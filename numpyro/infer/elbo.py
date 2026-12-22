@@ -889,9 +889,11 @@ class TraceGraph_ELBO(ELBO):
             for node, cost in downstream_costs.items():
                 guide_site = guide_trace[node]
                 downstream_cost = cost.sum_to(guide_site["cond_indep_stack"])
-                surrogate = jnp.sum(
-                    guide_site["log_prob"] * stop_gradient(downstream_cost)
-                )
+                # The downstream cost already carries the scale of each cost term
+                # (handlers.scale, plate subsampling), so the score function must
+                # be the unscaled log density, as in Pyro's ScoreParts.
+                score_function = guide_site["fn"].log_prob(guide_site["value"])
+                surrogate = jnp.sum(score_function * stop_gradient(downstream_cost))
                 elbo = elbo + surrogate - stop_gradient(surrogate)
 
             return elbo
