@@ -128,9 +128,7 @@ class LeftCensoredDistribution(Distribution):
                     f"{type(base_dist).__name__}.cdf() is not properly implemented."
                 ) from e
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(censored))
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist
         self.censored = jnp.array(
             promote_shapes(censored, shape=batch_shape)[0], dtype=jnp.bool
         )
@@ -272,9 +270,7 @@ class RightCensoredDistribution(Distribution):
                     f"{type(base_dist).__name__}.cdf() is not properly implemented."
                 ) from e
         batch_shape = lax.broadcast_shapes(base_dist.batch_shape, jnp.shape(censored))
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist
         self.censored = jnp.array(
             promote_shapes(censored, shape=batch_shape)[0], dtype=jnp.bool
         )
@@ -433,9 +429,7 @@ class IntervalCensoredDistribution(Distribution):
         batch_shape = lax.broadcast_shapes(
             base_dist.batch_shape, jnp.shape(left_censored), jnp.shape(right_censored)
         )
-        self.base_dist = jax.tree.map(
-            lambda p: promote_shapes(p, shape=batch_shape)[0], base_dist
-        )
+        self.base_dist = base_dist
         self.left_censored = jnp.array(
             promote_shapes(left_censored, shape=batch_shape)[0], dtype=jnp.bool
         )
