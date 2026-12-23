@@ -292,3 +292,85 @@ def test_general_mixture_broadcast_components(batch_shapes, event_shape, jit):
         )
         actual_cdf = (jax.jit(mixture.cdf) if jit else mixture.cdf)(value)
         np.testing.assert_allclose(actual_cdf, expected_cdf, rtol=1e-6)
+
+
+@pytest.mark.parametrize("validate_args", [False, True])
+@pytest.mark.parametrize(
+    "make_component",
+    [
+        lambda p, va: dist.LogNormal(0.0, p, validate_args=va),
+        lambda p, va: dist.Weibull(1.0, p, validate_args=va),
+        lambda p, va: dist.Beta(p, 2.0, validate_args=va),
+        lambda p, va: dist.Pareto(1.0, p, validate_args=va),
+    ],
+)
+def test_mixture_general_log_prob_grad_different_supports(
+    validate_args, make_component
+):
+    def log_prob(loc, param, value):
+        mixture = dist.MixtureGeneral(
+            dist.Categorical(probs=jnp.array([0.5, 0.5])),
+            [
+                dist.Normal(loc, 1.0, validate_args=validate_args),
+                make_component(param, validate_args),
+            ],
+            support=dist.constraints.real,
+            validate_args=validate_args,
+        )
+        return mixture.log_prob(value)
+
+    loc, param, value = 0.0, 1.5, -1.0
+    actual_lp = log_prob(loc, param, value)
+    expected_lp = dist.Normal(loc, 1.0).log_prob(value) + jnp.log(0.5)
+    np.testing.assert_allclose(actual_lp, expected_lp, rtol=1e-6)
+
+    grad_loc, grad_param, grad_value = jax.grad(log_prob, argnums=(0, 1, 2))(
+        loc, param, value
+    )
+    assert jnp.isfinite(grad_loc)
+    assert jnp.isfinite(grad_param)
+    assert jnp.isfinite(grad_value)
+    np.testing.assert_allclose(grad_loc, -1.0, rtol=1e-6)
+    np.testing.assert_allclose(grad_param, 0.0, atol=1e-6)
+    np.testing.assert_allclose(grad_value, 1.0, rtol=1e-6)
+
+
+def test_mixture_general_log_prob_grad_batched_and_multivariate_supports():
+    # Batched parameter-dependent support with scalar out-of-support value
+    def batched_lp(scale, alpha, value):
+        mixture = dist.MixtureGeneral(
+            dist.Categorical(probs=jnp.array([0.5, 0.5])),
+            [
+                dist.Normal(0.0, 1.0),
+                dist.Pareto(scale, alpha),
+            ],
+            support=dist.constraints.real,
+        )
+        return mixture.log_prob(value).sum()
+
+    scale = jnp.array([1.0, 2.0, 3.0])
+    alpha = jnp.array([1.5, 2.0, 2.5])
+    grads = jax.grad(batched_lp, argnums=(0, 1, 2))(scale, alpha, -1.0)
+    assert all(jnp.isfinite(g).all() for g in grads)
+    np.testing.assert_allclose(grads[0], jnp.zeros(3), atol=1e-6)
+    np.testing.assert_allclose(grads[1], jnp.zeros(3), atol=1e-6)
+
+    # Multivariate component with different support (event_dim > 0)
+    def mv_lp(conc, value):
+        mixture = dist.MixtureGeneral(
+            dist.Categorical(probs=jnp.array([0.5, 0.5])),
+            [
+                dist.MultivariateNormal(jnp.zeros(2), jnp.eye(2)),
+                dist.Dirichlet(conc),
+            ],
+            support=dist.constraints.real_vector,
+        )
+        return mixture.log_prob(value)
+
+    conc = jnp.array([2.0, 3.0])
+    value = jnp.array([-1.0, 2.0])
+    grad_conc, grad_val = jax.grad(mv_lp, argnums=(0, 1))(conc, value)
+    assert jnp.isfinite(grad_conc).all()
+    assert jnp.isfinite(grad_val).all()
+    np.testing.assert_allclose(grad_conc, jnp.zeros(2), atol=1e-6)
+    np.testing.assert_allclose(grad_val, -value, rtol=1e-6)
