@@ -137,7 +137,7 @@ class LeftCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -279,7 +279,7 @@ class RightCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=0)
@@ -441,7 +441,7 @@ class IntervalCensoredDistribution(Distribution):
 
     def sample(
         self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
-    ) -> Array:
+    ) -> ArrayLike:
         return self.base_dist.expand(self.batch_shape).sample(key, sample_shape)
 
     @constraints.dependent_property(is_discrete=False, event_dim=1)
@@ -562,7 +562,9 @@ class IntervalCensoredDistribution(Distribution):
                     stacklevel=find_stack_level(),
                 )
         # for interval-censored, doubly censored and point, both bounds must be in the support of base_dist
-        mask = jnp.where(m_int | m_double | m_point, x1_mask & x2_mask, mask)
+        mask = jnp.where(
+            m_int | m_double | m_point, jnp.logical_and(x1_mask, x2_mask), mask
+        )
         if not_jax_tracer(mask):
             if not np.all(mask):
                 warnings.warn(
