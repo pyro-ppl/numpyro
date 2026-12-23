@@ -9,6 +9,7 @@ from itertools import product
 import math
 import os
 from typing import Callable, get_args, get_origin, get_type_hints
+import warnings
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
@@ -6020,6 +6021,14 @@ def test_beta_gradient_edge_cases_all_params(concentration1, concentration0, val
         f"All gradients for Beta({concentration1},{concentration0}) at x={value} "
         f"should be finite"
     )
+
+
+def test_exponential_log_prob_at_zero():
+    # The density at x = 0 is the rate itself; 0 is in the support.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert_allclose(dist.Exponential(1.0).log_prob(0.0), 0.0)
+        assert_allclose(dist.Exponential(2.0).log_prob(0.0), jnp.log(2.0))
 
 
 def test_uniform_log_prob_outside_support():
