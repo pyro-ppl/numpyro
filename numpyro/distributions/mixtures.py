@@ -566,12 +566,23 @@ class MixtureGeneral(_MixtureBase):
     def component_log_probs(self, value: ArrayLike) -> Array:
         component_log_probs = []
         for d in self.component_distributions:
-            log_prob = d.log_prob(value)
-            if (self._support is not None) and (not d._validate_args):
-                support = d.support
-                assert support is not None
-                mask = support(value)
+            if self._support is not None and (support := d.support) is not None:
+                mask = jnp.asarray(support(value))
+                value_shape = lax.broadcast_shapes(
+                    jnp.shape(value), mask.shape + d.event_shape
+                )
+                value_b = jnp.broadcast_to(value, value_shape)
+                try:
+                    feasible = lax.stop_gradient(support.feasible_like(value_b))
+                except NotImplementedError:
+                    safe_value: ArrayLike = value
+                else:
+                    value_mask = jnp.reshape(mask, mask.shape + (1,) * d.event_dim)
+                    safe_value = jnp.where(value_mask, value_b, feasible)
+                log_prob = d.log_prob(safe_value)
                 log_prob = jnp.where(mask, log_prob, -jnp.inf)
+            else:
+                log_prob = d.log_prob(value)
             component_log_probs.append(log_prob)
         component_log_probs = jnp.stack(
             jnp.broadcast_arrays(*component_log_probs), axis=-1
