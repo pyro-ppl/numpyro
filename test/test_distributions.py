@@ -5790,6 +5790,77 @@ def test_censored_broadcasting():
 
 
 @pytest.mark.parametrize(
+    "make_base_dist, values, interval_values",
+    [
+        (
+            lambda: dist.Beta(2.0, 3.0),
+            [0.2, 0.5, 0.8],
+            [[0.1, 0.3], [0.4, 0.9], [0.2, 0.7]],
+        ),
+        (
+            lambda: dist.MixtureSameFamily(
+                dist.Categorical(jnp.array([0.3, 0.7])),
+                dist.Normal(jnp.array([-1.0, 1.0]), jnp.array([0.5, 0.5])),
+            ),
+            [-0.5, 0.5, 1.2],
+            [[-1.0, 0.0], [0.2, 2.0], [-0.5, 1.0]],
+        ),
+        (
+            lambda: dist.MixtureGeneral(
+                dist.Categorical(jnp.array([0.3, 0.7])),
+                [dist.Normal(-1.0, 0.5), dist.Laplace(1.0, 0.5)],
+            ),
+            [-0.5, 0.5, 1.2],
+            [[-1.0, 0.0], [0.2, 2.0], [-0.5, 1.0]],
+        ),
+    ],
+)
+def test_censored_non_scalar_pytree_leaves(make_base_dist, values, interval_values):
+    base_dist = make_base_dist()
+    values = jnp.array(values)
+    interval_values = jnp.array(interval_values)
+    left_c = jnp.array([1, 0, 0])
+    right_c = jnp.array([0, 1, 0])
+
+    left_dist = dist.LeftCensoredDistribution(base_dist, left_c, validate_args=True)
+    assert left_dist.batch_shape == (3,)
+    assert left_dist.sample(random.key(0)).shape == (3,)
+    expected_left = jnp.where(
+        left_c.astype(jnp.bool),
+        jnp.log(base_dist.cdf(values)),
+        base_dist.log_prob(values),
+    )
+    assert_allclose(left_dist.log_prob(values), expected_left, rtol=1e-5)
+
+    right_dist = dist.RightCensoredDistribution(base_dist, right_c, validate_args=True)
+    assert right_dist.batch_shape == (3,)
+    assert right_dist.sample(random.key(0)).shape == (3,)
+    expected_right = jnp.where(
+        right_c.astype(jnp.bool),
+        jnp.log1p(-base_dist.cdf(values)),
+        base_dist.log_prob(values),
+    )
+    assert_allclose(right_dist.log_prob(values), expected_right, rtol=1e-5)
+
+    interval_dist = dist.IntervalCensoredDistribution(
+        base_dist, left_c, right_c, validate_args=True
+    )
+    assert interval_dist.batch_shape == (3,)
+    assert interval_dist.sample(random.key(0)).shape == (3,)
+    x1, x2 = interval_values[:, 0], interval_values[:, 1]
+    expected_interval = jnp.array(
+        [
+            jnp.log(base_dist.cdf(x2[0])),
+            jnp.log1p(-base_dist.cdf(x1[1])),
+            jnp.log(base_dist.cdf(x2[2]) - base_dist.cdf(x1[2])),
+        ]
+    )
+    assert_allclose(
+        interval_dist.log_prob(interval_values), expected_interval, rtol=1e-5
+    )
+
+
+@pytest.mark.parametrize(
     "censored_class, censoring",
     [
         (dist.LeftCensoredDistribution, ([0, 1, 0],)),
