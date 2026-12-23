@@ -1,3 +1,20 @@
+# Pull request policy
+
+We receive many pull requests from people who scan the code for possible "bugs" to fix, without using NumPyro or taking an interest in its quality and maintenance. Each one still needs a careful review, and that takes time away from the problems our users report. We want to agree that a change is needed before anyone writes the code.
+
+**If you are not a recurrent contributor, we accept your pull request only if it addresses an issue that a maintainer has assigned to you.** This applies to changes of any size. Maintainers will close other pull requests without a review.
+
+To get a change accepted:
+
+1. Find an [open issue](https://github.com/pyro-ppl/numpyro/issues), or [open a new one](https://github.com/pyro-ppl/numpyro/issues/new/choose) that describes the problem and how it affects your use of NumPyro.
+2. Comment on the issue to say that you want to work on it, and how you plan to solve it.
+3. Wait for a maintainer to assign the issue to you. Opening the issue yourself or commenting on it does not count as an assignment.
+4. Open the pull request and link the issue in the description, for example `Fixes #123`.
+
+The NumPyro maintainers decide who is a recurrent contributor; there is no fixed number of merged pull requests. If you are not sure whether you are one, follow the steps above.
+
+Anyone can open an issue, and a clear bug report is a valuable contribution on its own. For questions about using NumPyro, please use the [forum](https://forum.pyro.ai/).
+
 # Development
 
 Please follow our established coding style including variable names, module imports, and function definitions.
@@ -79,11 +96,11 @@ TensorBoard can be used to profile NumPyro following the instructions following 
 
 For relevant design questions to consider, see past [design documents](https://github.com/pyro-ppl/pyro/wiki/Design-Docs).
 
-For larger changes, please open an issue for discussion before submitting a pull request.
+Please read the [pull request policy](#pull-request-policy) first. Recurrent contributors should also open an issue for discussion before submitting a larger change.
 
 In your PR, please include:
 - Changes made
-- Links to related issues/PRs
+- Links to related issues/PRs, with a closing keyword for the issue you are assigned to (for example `Fixes #123`)
 - Tests
 - Dependencies
 
