@@ -1130,24 +1130,23 @@ class TraceEnum_ELBO(ELBO):
         )
 
     @staticmethod
-    def _add_scan_prev_deps(
+    def align_scan_deps(
         deps: dict[str, frozenset[str]], trace: TraceT
     ) -> dict[str, frozenset[str]]:
         """
-        Give the ``_PREV_<name>`` sites that ``scan`` creates under ``enum`` the
-        dependencies of ``<name>``: the dependencies are traced without ``enum``,
-        where ``scan`` has no such sites, so their cost terms would be dropped.
+        Rename ``deps``, traced without ``enum``, to the sites of the enumerated
+        ``trace``, where ``scan`` unrolls its first steps into ``_PREV_*`` sites.
         """
-        deps = dict(deps)
-        for name, site in trace.items():
-            if site["type"] != "sample" or name in deps:
-                continue
-            base = name
-            while base.startswith("_PREV_"):
-                base = base[len("_PREV_") :]
-            if base != name and base in deps:
-                deps[name] = deps[base]
-        return deps
+        # (name without `_PREV_`, number of `_PREV_`) -> name in `trace`
+        sites = {
+            (name.replace("_PREV_", ""), name.count("_PREV_")): name
+            for name, site in trace.items()
+            if site["type"] == "sample"
+        }
+        return {
+            name: frozenset(sites.get((dep, shift), dep) for dep in deps[root])
+            for (root, shift), name in sites.items()
+        }
 
     def loss(
         self,
@@ -1198,7 +1197,8 @@ class TraceEnum_ELBO(ELBO):
                 guide_desc,
             )
 
-            _model_deps = self._add_scan_prev_deps(_model_deps, model_trace)
+            _model_deps = self.align_scan_deps(_model_deps, model_trace)
+            guide_deps = self.align_scan_deps(guide_deps, guide_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)

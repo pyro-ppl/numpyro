@@ -12,6 +12,7 @@ import jax.numpy as jnp
 
 import numpyro as pyro
 from numpyro import handlers, infer
+from numpyro.contrib.control_flow import scan
 import numpyro.distributions as dist
 from numpyro.distributions import constraints
 from numpyro.ops.indexing import Vindex
@@ -2553,30 +2554,57 @@ def test_subsample_indices_replayed_from_guide():
     assert_equal(actual_loss, expected_loss, prec=1e-5)
 
 
-def test_trace_enum_elbo_scores_the_first_step_of_scan():
-    # scan unrolls its first step into a `_PREV_y` site under enum, which
-    # TraceEnum_ELBO gave no cost term (#2433)
-    from numpyro.contrib.control_flow import scan
+@pytest.mark.parametrize("history", [1, 2])
+def test_trace_enum_elbo_scores_the_first_steps_of_scan(history):
+    # scan unrolls its first steps into `_PREV_*` sites under enum (#2433)
+    ys = jnp.array([8.1, 9.2, 7.7, 8.8, 7.4])
+    probs = jnp.array([0.3, 0.7])
+    w_locs, z_locs = jnp.array([6.0, 9.0]), jnp.array([-1.0, 1.0])
 
-    ys = jnp.array([8.1, 9.2, 7.7, 8.8])
-
+    @config_enumerate
     def model():
-        mu = pyro.sample("mu", dist.Normal(0.0, 10.0))
+        w = pyro.sample("w", dist.Categorical(probs))
 
         def transition(carry, y):
-            pyro.sample("y", dist.Normal(mu, 1.0), obs=y)
+            z = pyro.sample("z", dist.Categorical(probs))
+            pyro.sample("y", dist.Normal(w_locs[w] + z_locs[z], 1.0), obs=y)
             return carry, None
 
-        scan(transition, None, ys)
+        scan(transition, None, ys, history=history)
 
     def guide():
-        pyro.sample("mu", dist.Delta(8.0))
+        pass
 
     actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
         random.key(0), {}, model, guide
     )
 
-    expected_loss = -(
-        dist.Normal(0.0, 10.0).log_prob(8.0) + dist.Normal(8.0, 1.0).log_prob(ys).sum()
+    # sum out z at each step, then w
+    log_probs = dist.Normal(w_locs[:, None] + z_locs, 1.0).log_prob(ys[:, None, None])
+    log_ys = jax.nn.logsumexp(jnp.log(probs) + log_probs, axis=-1).sum(0)
+    expected_loss = -jax.nn.logsumexp(jnp.log(probs) + log_ys)
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_scores_the_guide_first_step_of_scan():
+    # the guide is the exact posterior, so the loss is -log p(y) for every key
+    def model():
+        def transition(carry, y):
+            x = pyro.sample("x", dist.Normal(0.0, 1.0))
+            pyro.sample("y", dist.Normal(x, 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, jnp.array([2.0]))
+
+    def guide():
+        def transition(carry, loc):
+            pyro.sample("x", dist.Normal(loc, jnp.sqrt(0.5)))
+            return carry, None
+
+        scan(transition, None, jnp.array([1.0]))
+
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, guide
     )
+    expected_loss = -dist.Normal(0.0, jnp.sqrt(2.0)).log_prob(2.0)
     assert_equal(actual_loss, expected_loss, prec=1e-5)
