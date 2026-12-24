@@ -357,6 +357,27 @@ class Minimize(_NumPyroOptim):
         state = (i + 1, _MinimizeState(flat_params, unravel_fn))
         return (out, None), state
 
+    def eval_and_stable_update(
+        self,
+        fn: Callable[[Any], tuple],
+        state: _IterOptState,
+        forward_mode_differentiation: bool = False,
+    ) -> tuple[tuple[Any, None], _IterOptState]:
+        # the base class update is a no-op for Minimize, so run the minimizer and
+        # keep the old state when the result is not finite
+        (out, aux), new_state = self.eval_and_update(
+            fn, state, forward_mode_differentiation=forward_mode_differentiation
+        )
+        _, (new_flat_params, _) = new_state
+        is_finite = jnp.isfinite(out) & jnp.isfinite(new_flat_params).all()
+        out, state = lax.cond(
+            is_finite,
+            lambda _: (out, new_state),
+            lambda _: (jnp.nan, state),
+            None,
+        )
+        return (out, aux), state
+
 
 def optax_to_numpyro(transformation) -> _NumPyroOptim:  # noqa: ANN001
     """
