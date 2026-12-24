@@ -1156,12 +1156,27 @@ class TraceEnum_ELBO(ELBO):
         )
 
     @staticmethod
-    def _align_scan_deps(
+    def align_scan_deps(
         deps: dict[str, frozenset[str]], trace: TraceT
     ) -> dict[str, frozenset[str]]:
         """
-        Rename ``deps``, traced without ``enum``, to the sites of the enumerated
-        ``trace``, where ``scan`` unrolls its first steps into ``_PREV_*`` sites.
+        Rename the dependencies of the sample sites, traced without ``enum``, to the
+        sites of the enumerated ``trace``.
+
+        Under ``enum``, :func:`~numpyro.contrib.control_flow.scan` unrolls its first
+        steps into sites named ``_PREV_<name>``: the earlier the step, the more
+        ``_PREV_`` prefixes. Without ``enum``, a site and its dependencies
+        appear under their plain names, so each step is matched by its name without
+        ``_PREV_`` and its number of ``_PREV_`` prefixes. A dependency with no site
+        of the same step in ``trace`` keeps its name.
+
+        :param dict deps: the non-reparameterizable dependencies of each sample site,
+            keyed by the site names without ``_PREV_``, as returned by
+            ``get_nonreparam_deps``.
+        :param dict trace: an enumerated trace.
+        :return: the dependencies keyed by the names of the sample sites of
+            ``trace``.
+        :rtype: dict
         """
         # (name without `_PREV_`, number of `_PREV_`) -> name in `trace`
         sites = {
@@ -1223,7 +1238,7 @@ class TraceEnum_ELBO(ELBO):
                 guide_desc,
             )
 
-            _model_deps = self._align_scan_deps(_model_deps, model_trace)
+            _model_deps = self.align_scan_deps(_model_deps, model_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)
