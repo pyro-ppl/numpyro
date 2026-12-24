@@ -2587,24 +2587,61 @@ def test_trace_enum_elbo_scores_the_first_steps_of_scan(history):
 
 
 def test_trace_enum_elbo_scores_the_guide_first_step_of_scan():
-    # the guide is the exact posterior, so the loss is -log p(y) for every key
+    probs, locs, y = jnp.array([0.3, 0.7]), jnp.array([7.0, 9.0]), 8.5
+    guide_probs = jnp.array([0.6, 0.4])
+
+    def model():
+        def transition(carry, y):
+            z = pyro.sample("z", dist.Categorical(probs))
+            pyro.sample("y", dist.Normal(locs[z], 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, jnp.array([y]))
+
+    @config_enumerate
+    def guide():
+        def transition(carry, _):
+            pyro.sample("z", dist.Categorical(guide_probs))
+            return carry, None
+
+        scan(transition, None, None, length=1)
+
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, guide
+    )
+    log_joint = jnp.log(probs) + dist.Normal(locs, 1.0).log_prob(y)
+    expected_loss = (guide_probs * (jnp.log(guide_probs) - log_joint)).sum()
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_unsupported_scan():
+    ys = jnp.array([8.1, 9.2, 7.7])
+    elbo = infer.TraceEnum_ELBO(max_plate_nesting=1)
+
+    @config_enumerate
+    def hmm():
+        def transition(z_prev, y):
+            probs = jnp.array([[0.9, 0.1], [0.2, 0.8]])[z_prev]
+            z = pyro.sample("z", dist.Categorical(probs))
+            pyro.sample("y", dist.Normal(8.0 * z, 1.0), obs=y)
+            return z, None
+
+        scan(transition, 0, ys)
+
+    with pytest.raises(NotImplementedError, match="previous step"):
+        elbo.loss(random.key(0), {}, hmm, lambda: None)
+
     def model():
         def transition(carry, y):
             x = pyro.sample("x", dist.Normal(0.0, 1.0))
             pyro.sample("y", dist.Normal(x, 1.0), obs=y)
             return carry, None
 
-        scan(transition, None, jnp.array([2.0]))
+        scan(transition, None, ys, history=2)
 
     def guide():
-        def transition(carry, loc):
-            pyro.sample("x", dist.Normal(loc, jnp.sqrt(0.5)))
-            return carry, None
+        with pyro.plate("time", 3):
+            pyro.sample("x", dist.Normal(0.0, 1.0))
 
-        scan(transition, None, jnp.array([1.0]))
-
-    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
-        random.key(0), {}, model, guide
-    )
-    expected_loss = -dist.Normal(0.0, jnp.sqrt(2.0)).log_prob(2.0)
-    assert_equal(actual_loss, expected_loss, prec=1e-5)
+    with pytest.raises(NotImplementedError, match="guides"):
+        elbo.loss(random.key(0), {}, model, guide)

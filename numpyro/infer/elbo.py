@@ -1130,7 +1130,7 @@ class TraceEnum_ELBO(ELBO):
         )
 
     @staticmethod
-    def align_scan_deps(
+    def _align_scan_deps(
         deps: dict[str, frozenset[str]], trace: TraceT
     ) -> dict[str, frozenset[str]]:
         """
@@ -1197,8 +1197,17 @@ class TraceEnum_ELBO(ELBO):
                 guide_desc,
             )
 
-            _model_deps = self.align_scan_deps(_model_deps, model_trace)
-            guide_deps = self.align_scan_deps(guide_deps, guide_trace)
+            _model_deps = self._align_scan_deps(_model_deps, model_trace)
+            # under `enum`, `scan` does not replay guide values after its first steps
+            if any(
+                "_PREV_" not in name and f"_PREV_{name}" in model_trace
+                for name in guide_trace
+            ):
+                raise NotImplementedError(
+                    "TraceEnum_ELBO does not support guides for the latent sites of"
+                    " `scan`, except for its first steps."
+                )
+            guide_deps = self._align_scan_deps(guide_deps, guide_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)
@@ -1288,6 +1297,11 @@ class TraceEnum_ELBO(ELBO):
                                     f"model enumeration sites upstream of guide site '{key}' in plate('{p}')."
                                     "Try converting some model enumeration sites to guide enumeration sites."
                                 )
+                if sum_vars & frozenset(cost.inputs):
+                    raise NotImplementedError(
+                        "TraceEnum_ELBO does not support enumerated sites that depend"
+                        " on the previous step of `scan`."
+                    )
                 cost_terms.append((cost, scale, deps))
 
             for name, deps in guide_deps.items():
