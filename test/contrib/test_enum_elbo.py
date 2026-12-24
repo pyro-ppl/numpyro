@@ -2586,34 +2586,6 @@ def test_trace_enum_elbo_scores_the_first_steps_of_scan(history):
     assert_equal(actual_loss, expected_loss, prec=1e-5)
 
 
-def test_trace_enum_elbo_scores_the_guide_first_step_of_scan():
-    probs, locs, y = jnp.array([0.3, 0.7]), jnp.array([7.0, 9.0]), 8.5
-    guide_probs = jnp.array([0.6, 0.4])
-
-    def model():
-        def transition(carry, y):
-            z = pyro.sample("z", dist.Categorical(probs))
-            pyro.sample("y", dist.Normal(locs[z], 1.0), obs=y)
-            return carry, None
-
-        scan(transition, None, jnp.array([y]))
-
-    @config_enumerate
-    def guide():
-        def transition(carry, _):
-            pyro.sample("z", dist.Categorical(guide_probs))
-            return carry, None
-
-        scan(transition, None, None, length=1)
-
-    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
-        random.key(0), {}, model, guide
-    )
-    log_joint = jnp.log(probs) + dist.Normal(locs, 1.0).log_prob(y)
-    expected_loss = (guide_probs * (jnp.log(guide_probs) - log_joint)).sum()
-    assert_equal(actual_loss, expected_loss, prec=1e-5)
-
-
 def test_trace_enum_elbo_unsupported_scan():
     ys = jnp.array([8.1, 9.2, 7.7])
     elbo = infer.TraceEnum_ELBO(max_plate_nesting=1)
@@ -2626,10 +2598,26 @@ def test_trace_enum_elbo_unsupported_scan():
             pyro.sample("y", dist.Normal(8.0 * z, 1.0), obs=y)
             return z, None
 
-        scan(transition, 0, ys)
+        # `z_0` puts all steps in one contraction, where no enumerated site is left over
+        scan(transition, pyro.sample("z_0", dist.Categorical(jnp.ones(2) / 2)), ys)
 
     with pytest.raises(NotImplementedError, match="previous step"):
         elbo.loss(random.key(0), {}, hmm, lambda: None)
+
+    @config_enumerate
+    def unused_global():
+        # the time dimension of `y` gets the name of `v`, which `scan` does not use
+        w = pyro.sample("w", dist.Categorical(jnp.ones(2) / 2))
+        pyro.sample("v", dist.Categorical(jnp.ones(2) / 2))
+
+        def transition(carry, y):
+            pyro.sample("y", dist.Normal(w, 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, ys)
+
+    with pytest.raises(NotImplementedError, match="cannot sum out"):
+        elbo.loss(random.key(0), {}, unused_global, lambda: None)
 
     def model():
         def transition(carry, y):
@@ -2637,11 +2625,20 @@ def test_trace_enum_elbo_unsupported_scan():
             pyro.sample("y", dist.Normal(x, 1.0), obs=y)
             return carry, None
 
-        scan(transition, None, ys, history=2)
+        with handlers.scope(prefix="a"):
+            scan(transition, None, ys, history=2)
 
-    def guide():
+    def plate_guide():
         with pyro.plate("time", 3):
-            pyro.sample("x", dist.Normal(0.0, 1.0))
+            pyro.sample("a/x", dist.Normal(0.0, 1.0))
 
-    with pytest.raises(NotImplementedError, match="guides"):
-        elbo.loss(random.key(0), {}, model, guide)
+    def scan_guide():
+        def transition(carry, _):
+            return carry, pyro.sample("x", dist.Normal(0.0, 1.0))
+
+        with handlers.scope(prefix="a"):
+            scan(transition, None, None, length=3, history=2)
+
+    for guide in (plate_guide, scan_guide):
+        with pytest.raises(NotImplementedError, match="guides"):
+            elbo.loss(random.key(0), {}, model, guide)

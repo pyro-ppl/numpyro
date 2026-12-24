@@ -944,6 +944,20 @@ def get_importance_trace_enum(
         model = substitute(replay(model, guide_trace), data=params)
         model_trace = _trace(model).get_trace(*args, **kwargs)
 
+    # under `enum`, `scan` unrolls its first steps and does not replay the others
+    scanned = {
+        name.replace("_PREV_", "")
+        for name in (*model_trace, *guide_trace)
+        if "_PREV_" in name
+    }
+    if any(
+        site["type"] == "sample" and name.replace("_PREV_", "") in scanned
+        for name, site in guide_trace.items()
+    ):
+        raise NotImplementedError(
+            "TraceEnum_ELBO does not support guides for the latent sites of `scan`."
+        )
+
     sum_vars: frozenset[str] = frozenset()
     for is_model, tr in zip((True, False), (model_trace, guide_trace)):
         for name, site in tr.items():
@@ -995,6 +1009,15 @@ def get_importance_trace_enum(
                     site["log_prob"] = to_funsor(
                         log_prob, output=funsor.Real, dim_to_name=dim_to_name
                     )
+                    # the sites of earlier steps have more `_PREV_` prefixes
+                    if any(
+                        var.count("_PREV_") > name.count("_PREV_")
+                        for var in site["log_prob"].inputs
+                    ):
+                        raise NotImplementedError(
+                            "TraceEnum_ELBO does not support sites that depend on"
+                            " enumerated sites of a previous step of `scan`."
+                        )
 
                 # compute log measure
                 if not is_model or not (site["is_observed"] or (name in guide_trace)):
@@ -1102,6 +1125,9 @@ class TraceEnum_ELBO(ELBO):
     .. note:: Currently, the objective does not support AutoContinous guides.
         We recommend users to use AutoNormal guide as an alternative auto solution.
 
+    .. warning:: Inside :func:`~numpyro.contrib.control_flow.scan`, latent sites of the
+        guide and enumerated sites that depend on a previous step are not supported.
+
     References
 
     [1] `Storchastic: A Framework for General Stochastic Automatic Differentiation`,
@@ -1198,16 +1224,6 @@ class TraceEnum_ELBO(ELBO):
             )
 
             _model_deps = self._align_scan_deps(_model_deps, model_trace)
-            # under `enum`, `scan` does not replay guide values after its first steps
-            if any(
-                "_PREV_" not in name and f"_PREV_{name}" in model_trace
-                for name in guide_trace
-            ):
-                raise NotImplementedError(
-                    "TraceEnum_ELBO does not support guides for the latent sites of"
-                    " `scan`, except for its first steps."
-                )
-            guide_deps = self._align_scan_deps(guide_deps, guide_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)
@@ -1297,10 +1313,10 @@ class TraceEnum_ELBO(ELBO):
                                     f"model enumeration sites upstream of guide site '{key}' in plate('{p}')."
                                     "Try converting some model enumeration sites to guide enumeration sites."
                                 )
-                if sum_vars & frozenset(cost.inputs):
+                if leftover := sum_vars & frozenset(cost.inputs):
                     raise NotImplementedError(
-                        "TraceEnum_ELBO does not support enumerated sites that depend"
-                        " on the previous step of `scan`."
+                        f"TraceEnum_ELBO cannot sum out {sorted(leftover)} from the"
+                        f" cost of {sorted(group_names)}."
                     )
                 cost_terms.append((cost, scale, deps))
 
