@@ -909,6 +909,26 @@ class TraceGraph_ELBO(ELBO):
             )
 
 
+def _add_scan_prev_deps(
+    deps: dict[str, frozenset[str]], trace: TraceT
+) -> dict[str, frozenset[str]]:
+    """
+    Give the ``_PREV_<name>`` sites that ``scan`` creates under ``enum`` the
+    dependencies of ``<name>``: the dependencies are traced without ``enum``,
+    where ``scan`` has no such sites, so their cost terms would be dropped.
+    """
+    deps = dict(deps)
+    for name, site in trace.items():
+        if site["type"] != "sample" or name in deps:
+            continue
+        base = name
+        while base.startswith("_PREV_"):
+            base = base[len("_PREV_") :]
+        if base != name and base in deps:
+            deps[name] = deps[base]
+    return deps
+
+
 def get_importance_trace_enum(
     model: ModelT[P],
     guide: ModelT[P],
@@ -1177,6 +1197,8 @@ class TraceEnum_ELBO(ELBO):
                 _model_deps,
                 guide_desc,
             )
+
+            _model_deps = _add_scan_prev_deps(_model_deps, model_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)

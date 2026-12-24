@@ -2551,3 +2551,32 @@ def test_subsample_indices_replayed_from_guide():
     log_obs = jax.nn.logsumexp(jnp.log(0.5) + dist.Normal(locs, 1.0).log_prob(0.0))
     expected_loss = -10 * (log_z + log_obs)
     assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_scores_the_first_step_of_scan():
+    # scan unrolls its first step into a `_PREV_y` site under enum, which
+    # TraceEnum_ELBO gave no cost term (#2433)
+    from numpyro.contrib.control_flow import scan
+
+    ys = jnp.array([8.1, 9.2, 7.7, 8.8])
+
+    def model():
+        mu = pyro.sample("mu", dist.Normal(0.0, 10.0))
+
+        def transition(carry, y):
+            pyro.sample("y", dist.Normal(mu, 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, ys)
+
+    def guide():
+        pyro.sample("mu", dist.Delta(8.0))
+
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, guide
+    )
+
+    expected_loss = -(
+        dist.Normal(0.0, 10.0).log_prob(8.0) + dist.Normal(8.0, 1.0).log_prob(ys).sum()
+    )
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
