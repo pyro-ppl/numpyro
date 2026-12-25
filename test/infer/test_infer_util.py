@@ -18,6 +18,7 @@ import numpyro.distributions as dist
 from numpyro.distributions import constraints
 from numpyro.distributions.transforms import AffineTransform, biject_to
 from numpyro.infer import MCMC, NUTS, SVI, Trace_ELBO
+from numpyro.infer.autoguide import AutoNormal
 from numpyro.infer.initialization import (
     init_to_feasible,
     init_to_mean,
@@ -29,6 +30,7 @@ from numpyro.infer.initialization import (
 from numpyro.infer.reparam import TransformReparam
 from numpyro.infer.util import (
     Predictive,
+    _init_to_unconstrained_value,
     compute_log_probs,
     constrain_fn,
     find_valid_initial_params,
@@ -545,6 +547,77 @@ def test_init_to_mean_has_site_shape(sample_shape):
 
     params = initialize_model(random.key(0), model, init_strategy=init_to_mean)[0]
     assert params.z["x"].shape == fn.shape(sample_shape)
+
+
+def _scalar_init(site):
+    if site["type"] == "sample" and not site["is_observed"]:
+        return jnp.array(0.0)
+
+
+@pytest.mark.parametrize(
+    "init_strategy",
+    [init_to_value(values={"x": np.array(0.0)}), _scalar_init],
+    ids=["init_to_value", "custom"],
+)
+def test_initialize_model_broadcasts_init_value(init_strategy):
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, np.array([1.0, 100.0])))
+        numpyro.sample("y", dist.Normal(x, 1.0))
+
+    params = initialize_model(random.key(0), model, init_strategy=init_strategy)[0]
+    assert params.z["x"].shape == (2,)
+    assert params.z["y"].shape == (2,)
+
+    mcmc = MCMC(
+        NUTS(model, init_strategy=init_strategy),
+        num_warmup=10,
+        num_samples=10,
+        progress_bar=False,
+    )
+    mcmc.run(random.key(0))
+    samples = mcmc.get_samples()
+    assert samples["x"].shape == (10, 2)
+    assert samples["y"].shape == (10, 2)
+
+
+def test_initialize_model_autonormal_scalar_init_in_plate():
+    def model():
+        with numpyro.plate("N", 3):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    guide = AutoNormal(model, init_loc_fn=init_to_value(values={"x": 0.0}))
+    svi = SVI(model, guide, optim.Adam(0.01), Trace_ELBO())
+    svi.run(random.key(0), 5)
+    with handlers.trace() as tr, handlers.seed(rng_seed=0):
+        guide()
+    assert tr["x"]["value"].shape == (3,)
+
+
+def test_initialize_model_init_value_cannot_broadcast():
+    def model():
+        numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+
+    with pytest.raises(ValueError, match="site 'x'"):
+        initialize_model(
+            random.key(0),
+            model,
+            init_strategy=init_to_value(values={"x": np.zeros(3)}),
+        )
+
+
+def test_find_valid_initial_params_init_value_cannot_broadcast():
+    def model():
+        numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+
+    with pytest.raises(ValueError, match="site 'x'"):
+        find_valid_initial_params(
+            random.key(0),
+            model,
+            init_strategy=partial(
+                _init_to_unconstrained_value, values={"x": jnp.zeros(3)}
+            ),
+            prototype_params={"x": jnp.zeros(2)},
+        )
 
 
 @pytest.mark.parametrize(

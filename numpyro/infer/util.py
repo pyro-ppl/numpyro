@@ -381,6 +381,27 @@ def _init_to_unconstrained_value(site=None, values={}):
         return partial(_init_to_unconstrained_value, values=values)
 
 
+def _broadcast_init(init_strategy):
+    # an init strategy may return a value that omits batch axes of the site;
+    # values with more dims pass through (e.g. a series for a `scan` site)
+    def substitute_fn(site):
+        value = init_strategy(site)
+        if value is not None and site["type"] == "sample":
+            shape = site["fn"].shape(site["kwargs"]["sample_shape"])
+            if jnp.ndim(value) <= len(shape):
+                try:
+                    value = jnp.broadcast_to(value, shape)
+                except ValueError as e:
+                    raise ValueError(
+                        f"Init value for site '{site['name']}' with shape "
+                        f"{jnp.shape(value)} cannot be broadcast to the site "
+                        f"shape {shape}."
+                    ) from e
+        return value
+
+    return substitute_fn
+
+
 def _normalize_init_strategy(init_strategy):
     """Return a partial of a per-site initialization function.
 
@@ -496,7 +517,9 @@ def find_valid_initial_params(
                     model_ = model.fn
 
             # Wrap model in a `substitute` handler to initialize from `init_loc_fn`.
-            seeded_model = substitute(seed(model_, subkey), substitute_fn=init_strategy)
+            seeded_model = substitute(
+                seed(model_, subkey), substitute_fn=_broadcast_init(init_strategy)
+            )
             model_trace = trace(seeded_model).get_trace(*model_args, **model_kwargs)
             constrained_values, inv_transforms = {}, {}
             for k, v in model_trace.items():
@@ -517,7 +540,14 @@ def find_valid_initial_params(
             params = {}
             for k, v in prototype_params.items():
                 if k in init_values:
-                    params[k] = init_values[k]
+                    try:
+                        params[k] = jnp.broadcast_to(init_values[k], jnp.shape(v))
+                    except ValueError as e:
+                        raise ValueError(
+                            f"Init value for site '{k}' with shape "
+                            f"{jnp.shape(init_values[k])} cannot be broadcast to "
+                            f"the site shape {jnp.shape(v)}."
+                        ) from e
                 else:
                     params[k] = random.uniform(
                         subkey, jnp.shape(v), minval=-radius, maxval=radius
@@ -841,7 +871,7 @@ def initialize_model(
     init_strategy = _normalize_init_strategy(init_strategy)
     substituted_model = substitute(
         seed(model, rng_key if is_prng_key(rng_key) else rng_key[0]),
-        substitute_fn=init_strategy,
+        substitute_fn=_broadcast_init(init_strategy),
     )
     (
         inv_transforms,
