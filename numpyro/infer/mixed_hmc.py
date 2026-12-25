@@ -15,9 +15,8 @@ import jax.numpy as jnp
 from numpyro._typing import ConstrainFn, ModelArgs, ModelKwargs, ModelT, SiteValues
 from numpyro.infer.gibbs import (
     ModelWrapper,
-    _flat_support_lows,
-    _flat_support_sizes,
-    _offset_proposal,
+    _enumerated_proposal,
+    _flat_support_metadata,
     conditioned,
     discrete_latent_sites,
     prototype_trace,
@@ -47,6 +46,8 @@ class MixedHMC(MCMCKernel):
        Guangyao Zhou (2020)
     2. *Peskun's theorem and a modified discrete-state Gibbs sampler*,
        Liu, J. S. (1996)
+
+    Discrete supports are read at initialization and held fixed throughout the chain.
 
     :param inner_kernel: A :class:`~numpyro.infer.hmc.HMC` kernel.
     :param int num_discrete_updates: Number of times to update discrete variables.
@@ -115,7 +116,7 @@ class MixedHMC(MCMCKernel):
         # static metadata resolved at `init`
         self._gibbs_sites: tuple[str, ...] = ()
         self._support_sizes_flat: np.ndarray | None = None
-        self._support_lows_flat: np.ndarray | None = None
+        self._support_values_flat: np.ndarray | None = None
         self._num_warmup = None
         self._wa_update = None
 
@@ -173,8 +174,9 @@ class MixedHMC(MCMCKernel):
             raise ValueError(
                 "Cannot detect any discrete latent variables in the model."
             )
-        self._support_sizes_flat = _flat_support_sizes(model_trace, self._gibbs_sites)
-        self._support_lows_flat = _flat_support_lows(model_trace, self._gibbs_sites)
+        self._support_sizes_flat, self._support_values_flat = _flat_support_metadata(
+            model_trace, self._gibbs_sites
+        )
         if self._num_discrete_updates is None:
             self._num_discrete_updates = self._support_sizes_flat.shape[0]
         self._num_warmup = num_warmup
@@ -240,13 +242,14 @@ class MixedHMC(MCMCKernel):
         model_kwargs: ModelKwargs | None,
     ) -> MixedHMCState:
         model_kwargs = {} if model_kwargs is None else model_kwargs
-        assert (
-            self._support_sizes_flat is not None and self._support_lows_flat is not None
-        ), "`init` must be called before `sample`."
+        assert self._support_sizes_flat is not None, (
+            "`init` must be called before `sample`."
+        )
         num_discretes = self._support_sizes_flat.shape[0]
         support_sizes_flat = jnp.asarray(self._support_sizes_flat)
-        discrete_proposal_fn = _offset_proposal(
-            self._discrete_proposal_fn, self._support_lows_flat
+
+        discrete_proposal_fn = _enumerated_proposal(
+            self._discrete_proposal_fn, self._support_values_flat
         )
 
         def potential_fn(z_gibbs, z_hmc):
