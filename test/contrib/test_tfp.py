@@ -352,3 +352,26 @@ def test_vectorized_chains_multiple_runs(use_model):
         mcmc.run(random.key(i), init_params=init)
         x = mcmc.get_samples(group_by_chain=True)
         assert (x["x"] if use_model else x).shape == (2, 10, 3)
+
+
+@pytest.mark.parametrize("num_chains", [1, 2])
+@pytest.mark.parametrize("jit_model_args", [False, True])
+def test_rerun_with_new_data(num_chains, jit_model_args):
+    from numpyro.contrib.tfp.mcmc import RandomWalkMetropolis
+
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 10))
+        numpyro.sample("obs", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(
+        RandomWalkMetropolis(model),
+        num_warmup=500,
+        num_samples=1000,
+        num_chains=num_chains,
+        chain_method="vectorized",
+        progress_bar=False,
+        jit_model_args=jit_model_args,
+    )
+    for y in (np.zeros(10), np.linspace(0.0, 10.0, 10)):
+        mcmc.run(random.key(0), y)
+        assert_allclose(mcmc.get_samples()["x"].mean(), y.mean(), atol=0.2)
