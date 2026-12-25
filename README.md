@@ -342,7 +342,7 @@ conda install -c conda-forge numpyro
 
 3. How can I contribute to the project?
 
-   Thanks for your interest in the project! You can take a look at beginner friendly issues that are marked with the [good first issue](https://github.com/pyro-ppl/numpyro/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) tag on Github. Also, please feel to reach out to us on the [forum](https://forum.pyro.ai/).
+   Thanks for your interest in the project! You can take a look at beginner friendly issues that are marked with the [good first issue](https://github.com/pyro-ppl/numpyro/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) tag on Github. Also, please feel to reach out to us on the [forum](https://forum.pyro.ai/). Before opening a pull request, please read our [pull request policy](https://github.com/pyro-ppl/numpyro/blob/master/CONTRIBUTING.md#pull-request-policy): unless you are a recurrent contributor, a maintainer must first assign you the issue it addresses.
 
 ## Future / Ongoing Work
 
