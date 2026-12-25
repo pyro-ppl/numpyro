@@ -2606,18 +2606,31 @@ def test_trace_enum_elbo_unsupported_scan():
 
     @config_enumerate
     def unused_global():
-        # the time dimension of `y` gets the name of `v`, which `scan` does not use
+        # `y1` does not use `v`, whose dimension is the time dimension of `y1`. The 2
+        # steps left after unrolling match the 2 values of `v`, so no shape clashes.
         w = pyro.sample("w", dist.Categorical(jnp.ones(2) / 2))
-        pyro.sample("v", dist.Categorical(jnp.ones(2) / 2))
+        v = pyro.sample("v", dist.Categorical(jnp.ones(2) / 2))
 
         def transition(carry, y):
-            pyro.sample("y", dist.Normal(w, 1.0), obs=y)
+            pyro.sample("y1", dist.Normal(w, 1.0), obs=y)
+            pyro.sample("y2", dist.Normal(w + v, 1.0), obs=y)
             return carry, None
 
         scan(transition, None, ys)
 
-    with pytest.raises(NotImplementedError, match="cannot sum out"):
+    with pytest.raises(NotImplementedError, match="'y1' to depend on .* 'v'"):
         elbo.loss(random.key(0), {}, unused_global, lambda: None)
+
+    @config_enumerate
+    def after_scan():
+        def transition(carry, _):
+            return carry, pyro.sample("z", dist.Categorical(jnp.ones(2) / 2))
+
+        _, zs = scan(transition, None, None, length=3)
+        pyro.sample("y", dist.Normal(zs, 1.0), obs=ys[:, None, None])
+
+    with pytest.raises(NotImplementedError, match="'y', which depends"):
+        elbo.loss(random.key(0), {}, after_scan, lambda: None)
 
     def model():
         def transition(carry, y):
@@ -2642,3 +2655,37 @@ def test_trace_enum_elbo_unsupported_scan():
     for guide in (plate_guide, scan_guide):
         with pytest.raises(NotImplementedError, match="guides"):
             elbo.loss(random.key(0), {}, model, guide)
+
+
+@pytest.mark.parametrize("length", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("history", [1, 2])
+def test_trace_enum_elbo_scan_lengths(length, history):
+    def model():
+        mu = pyro.sample("mu", dist.Normal(0.0, 10.0))
+
+        def transition(carry, y):
+            pyro.sample("y", dist.Normal(mu, 1.0), obs=y)
+            return carry, None
+
+        with handlers.scope(prefix="a"):
+            scan(transition, None, jnp.arange(length) / 2, history=history)
+
+    def guide():
+        pyro.sample("mu", dist.Delta(1.0))
+
+    args = random.key(0), {}, model, guide
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(*args)
+    assert_equal(actual_loss, infer.Trace_ELBO().loss(*args), prec=1e-5)
+
+
+def test_trace_enum_elbo_mask_false():
+    @config_enumerate
+    def model():
+        z = pyro.sample("z", dist.Categorical(jnp.array([0.3, 0.7])))
+        with handlers.mask(mask=False):
+            pyro.sample("y", dist.Normal(z, 1.0), obs=1.0)
+
+    loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, lambda: None
+    )
+    assert_equal(loss, 0.0, prec=1e-5)

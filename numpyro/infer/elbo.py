@@ -1006,6 +1006,17 @@ def get_importance_trace_enum(
                         log_prob = site["fn"].log_prob(value, intermediates)
                     else:
                         log_prob = site["fn"].log_prob(value)
+                    if not dim_to_name:
+                        # a `scan` with one step left has a time dimension of size 1
+                        log_prob = jnp.squeeze(log_prob)
+                    elif name in scanned and jnp.shape(log_prob)[0] > 1:
+                        # an enumerated site can already own the time dimension
+                        time_name = dim_to_name[-jnp.ndim(log_prob)]
+                        if not time_name.startswith("_time_"):
+                            raise NotImplementedError(
+                                f"TraceEnum_ELBO requires the `scan` site '{name}' to"
+                                f" depend on the enumerated site '{time_name}'."
+                            )
                     site["log_prob"] = to_funsor(
                         log_prob, output=funsor.Real, dim_to_name=dim_to_name
                     )
@@ -1013,9 +1024,13 @@ def get_importance_trace_enum(
                     if any(
                         var.count("_PREV_") > name.count("_PREV_")
                         for var in site["log_prob"].inputs
+                    ) or (
+                        is_model
+                        and name.replace("_PREV_", "") not in scanned
+                        and not model_deps[name].isdisjoint(scanned)
                     ):
                         raise NotImplementedError(
-                            "TraceEnum_ELBO does not support sites that depend on"
+                            f"TraceEnum_ELBO does not support '{name}', which depends on"
                             " enumerated sites of a previous step of `scan`."
                         )
 
@@ -1125,8 +1140,9 @@ class TraceEnum_ELBO(ELBO):
     .. note:: Currently, the objective does not support AutoContinous guides.
         We recommend users to use AutoNormal guide as an alternative auto solution.
 
-    .. warning:: Inside :func:`~numpyro.contrib.control_flow.scan`, latent sites of the
-        guide and enumerated sites that depend on a previous step are not supported.
+    .. warning:: Guides for the latent sites of
+        :func:`~numpyro.contrib.control_flow.scan` are not supported, and neither are
+        sites that depend on its enumerated sites from a previous step.
 
     References
 
@@ -1328,11 +1344,6 @@ class TraceEnum_ELBO(ELBO):
                                     f"model enumeration sites upstream of guide site '{key}' in plate('{p}')."
                                     "Try converting some model enumeration sites to guide enumeration sites."
                                 )
-                if leftover := sum_vars & frozenset(cost.inputs):
-                    raise NotImplementedError(
-                        f"TraceEnum_ELBO cannot sum out {sorted(leftover)} from the"
-                        f" cost of {sorted(group_names)}."
-                    )
                 cost_terms.append((cost, scale, deps))
 
             for name, deps in guide_deps.items():
