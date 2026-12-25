@@ -1,25 +1,54 @@
+# Copyright Contributors to the Pyro project.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Removes the "awaiting review" and "awaiting response" labels from closed and
+# merged pull requests.
+#
+# This deliberately does not run on pull_request: a fork's run only gets a
+# read-only token whatever `permissions` says, so it cannot remove labels, and
+# a first-time contributor's run waits for approval. Instead it sweeps every
+# closed pull request that still has either label: right after a merge (a push to
+# master), and daily for those closed without merging.
 name: PR Cleanup
+
 on:
-  pull_request:
-    types: [closed]
+  push:
+    branches: [master]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
 permissions:
-  contents: read
   issues: write
   pull-requests: write
+
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - name: Remove awaiting review label
+      - name: Remove awaiting labels
         uses: actions/github-script@v9
         with:
           script: |
-            const labels = context.payload.pull_request.labels.map((label) => label.name);
-            if (labels.includes("awaiting review")) {
-              await github.rest.issues.removeLabel({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.payload.pull_request.number,
-                name: "awaiting review",
+            for (const label of ["awaiting review", "awaiting response"]) {
+              // This endpoint lists both issues and pull requests.
+              const closed = await github.paginate(github.rest.issues.listForRepo, {
+                ...context.repo,
+                state: "closed",
+                labels: label,
+                per_page: 100,
               });
+              for (const { number } of closed.filter((item) => item.pull_request)) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    ...context.repo,
+                    issue_number: number,
+                    name: label,
+                  });
+                  core.info(`Removed "${label}" from #${number}.`);
+                } catch (error) {
+                  // Someone else removed the label in the meantime.
+                  if (error.status !== 404) throw error;
+                }
+              }
             }
