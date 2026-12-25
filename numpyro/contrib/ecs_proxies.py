@@ -23,9 +23,10 @@ TaylorOneProxyState = namedtuple(
 def perturbed_method(subsample_plate_sizes, proxy_fn):
     def estimator(likelihoods, params, gibbs_state):
         subsample_log_liks = defaultdict(float)
-        for fn, value, name, subsample_dim in likelihoods.values():
+        for fn, value, name, subsample_dim, scale in likelihoods.values():
             subsample_log_liks[name] += _sum_all_except_at_dim(
-                fn.log_prob(value), subsample_dim
+                _log_lik(fn, value, scale, *subsample_plate_sizes[name]),
+                subsample_dim,
             )
 
         log_lik_sum = 0.0
@@ -48,6 +49,14 @@ def perturbed_method(subsample_plate_sizes, proxy_fn):
         return log_lik_sum
 
     return estimator
+
+
+def _log_lik(fn, value, scale, size, subsample_size):
+    log_lik = fn.log_prob(value)
+    if scale is None:
+        return log_lik
+    # divide out the plate's `size / subsample_size`, leaving only `handlers.scale`
+    return scale / (size / subsample_size) * log_lik
 
 
 def _sum_all_except_at_dim(x, dim):
@@ -152,13 +161,19 @@ def taylor_proxy(reference_params, degree):
             for site in tr.values():
                 if site["type"] == "sample" and site["is_observed"]:
                     for frame in site["cond_indep_stack"]:
-                        if frame.name in log_lik:
-                            log_lik[frame.name] += _sum_all_except_at_dim(
-                                site["fn"].log_prob(site["value"]), frame.dim
+                        if frame.name in subsample_indices:
+                            site_log_lik = _sum_all_except_at_dim(
+                                _log_lik(
+                                    site["fn"],
+                                    site["value"],
+                                    site["scale"],
+                                    subsample_plate_sizes[frame.name][0],
+                                    frame.size,
+                                ),
+                                frame.dim,
                             )
-                        elif frame.name in subsample_indices:
-                            log_lik[frame.name] = _sum_all_except_at_dim(
-                                site["fn"].log_prob(site["value"]), frame.dim
+                            log_lik[frame.name] = (
+                                log_lik.get(frame.name, 0.0) + site_log_lik
                             )
             return log_lik
 

@@ -1082,6 +1082,25 @@ def test_numpy_delete(shape, idx):
     assert_allclose(actual, expected)
 
 
+def test_SA_deletes_points_of_zero_density():
+    # the posterior of mu is supported on (-5, 5); a proposal outside it has an
+    # infinite deletion weight and must be deleted, not kept
+    def model(obs):
+        mu = numpyro.sample("mu", dist.Normal(0.0, 10.0))
+        numpyro.sample("obs", dist.Uniform(mu - 10.0, mu + 10.0), obs=obs)
+
+    obs = jnp.array([-5.0, 0.0, 5.0])
+    kernel = SA(
+        model, adapt_state_size=5, init_strategy=init_to_value(values={"mu": 0.0})
+    )
+    mcmc = MCMC(kernel, num_warmup=100, num_samples=100, progress_bar=False)
+    mcmc.run(random.key(0), obs, extra_fields=("accept_prob",))
+    mu = mcmc.get_samples()["mu"]
+    assert jnp.isfinite(mu).all()
+    assert (jnp.abs(mu) < 5).all()
+    assert jnp.isfinite(mcmc.get_extra_fields()["accept_prob"]).all()
+
+
 @pytest.mark.parametrize("batch_shape", [(), (4,)])
 def test_trivial_dirichlet(batch_shape):
     def model():
