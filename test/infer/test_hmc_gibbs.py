@@ -477,6 +477,33 @@ def test_estimate_likelihood(kernel_cls):
     assert jnp.var(jnp.exp(-pes - pes_full)) < 1.0
 
 
+def test_estimate_likelihood_scale():
+    # regression test: the estimator and the Taylor proxy used to drop `handlers.scale`
+    data = 1.0 + random.normal(random.key(1), (1000,))
+    weights = jnp.linspace(0.2, 2.0, 1000)
+
+    def model(data, subsample_size):
+        x = numpyro.sample("x", dist.Normal(0.0, 10.0))
+        with numpyro.plate("N", data.shape[0], subsample_size=subsample_size) as idx:
+            with numpyro.handlers.scale(scale=weights[idx]):
+                numpyro.sample("obs", dist.Normal(x, 1.0), obs=data[idx])
+
+    # a second-degree proxy is exact for a Gaussian likelihood, so the estimated
+    # potential energy is the full-data one and every subsample proposal is accepted
+    proxy_fn = HMCECS.taylor_proxy({"x": jnp.mean(data)})
+    kernel = HMCECS(NUTS(model), proxy=proxy_fn, num_blocks=10)
+    mcmc = MCMC(kernel, num_warmup=10, num_samples=10, progress_bar=False)
+    extra_fields = ["hmc_state.potential_energy", "accept_prob"]
+    mcmc.run(random.key(0), data, 100, extra_fields=extra_fields)
+
+    pes = mcmc.get_extra_fields()["hmc_state.potential_energy"]
+    pes_full = vmap(lambda x: -log_density(model, (data, 1000), {}, {"x": x})[0])(
+        mcmc.get_samples()["x"]
+    )
+    assert_allclose(pes, pes_full, rtol=1e-5)
+    assert (mcmc.get_extra_fields()["accept_prob"] > 0.99).all()
+
+
 def test_hmcecs_multiple_plates():
     true_loc = jnp.array([0.3, 0.1, 0.9])
     num_warmup, num_samples = 2, 2
