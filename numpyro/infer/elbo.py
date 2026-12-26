@@ -946,9 +946,9 @@ def get_importance_trace_enum(
 
     # under `enum`, `scan` unrolls its first steps and does not replay the others
     scanned = {
-        name.replace("_PREV_", "")
-        for name in (*model_trace, *guide_trace)
-        if "_PREV_" in name
+        name.replace("_PREV_", ""): site["infer"].get("_scan_id")
+        for name, site in (*model_trace.items(), *guide_trace.items())
+        if site["type"] == "sample" and "_PREV_" in name
     }
     if any(
         site["type"] == "sample" and name.replace("_PREV_", "") in scanned
@@ -1009,29 +1009,47 @@ def get_importance_trace_enum(
                     if not dim_to_name:
                         # a `scan` with one step left has a time dimension of size 1
                         log_prob = jnp.squeeze(log_prob)
-                    elif name in scanned and jnp.shape(log_prob)[0] > 1:
-                        # an enumerated site can already own the time dimension
-                        time_name = dim_to_name[-jnp.ndim(log_prob)]
-                        if not time_name.startswith("_time_"):
+                    elif name in scanned and model_deps[name]:
+                        # Names only matter for sites with dependencies: the others are
+                        # summed alone. Time is the first dimension, without a name if one
+                        # step is left. But another site can already own it, and `scan`
+                        # names the wrong one for some distributions (e.g. `numpyro.factor`).
+                        # With one step left, that is harmless for the dimension of a `plate`.
+                        ndim, steps_left = jnp.ndim(log_prob), jnp.shape(log_prob)[0]
+                        time_dims = [
+                            dim
+                            for dim, var in dim_to_name.items()
+                            if var.startswith("_time_")
+                            and (steps_left > 1 or dim < -max_plate_nesting)
+                        ]
+                        if time_dims != ([-ndim] if steps_left > 1 else []):
                             raise NotImplementedError(
-                                f"TraceEnum_ELBO requires the `scan` site '{name}' to"
-                                f" depend on the enumerated site '{time_name}'."
+                                "TraceEnum_ELBO cannot identify the time dimension of the"
+                                f" `scan` site '{name}'. If it does not use all the"
+                                " enumerated sites outside of the `scan`, try sampling"
+                                " the unused ones first or increasing `max_plate_nesting`."
                             )
                     site["log_prob"] = to_funsor(
                         log_prob, output=funsor.Real, dim_to_name=dim_to_name
                     )
-                    # the sites of earlier steps have more `_PREV_` prefixes
+                    root = name.replace("_PREV_", "")
+                    scan_id = scanned.get(root)
+                    # the sites of earlier steps have more `_PREV_` prefixes, and the
+                    # enumerated dimensions lose their names when their `scan` ends
                     if any(
                         var.count("_PREV_") > name.count("_PREV_")
                         for var in site["log_prob"].inputs
                     ) or (
                         is_model
-                        and name.replace("_PREV_", "") not in scanned
-                        and not model_deps[name].isdisjoint(scanned)
+                        and any(
+                            scanned.get(dep, scan_id) is not scan_id
+                            for dep in model_deps[root]
+                        )
                     ):
                         raise NotImplementedError(
-                            f"TraceEnum_ELBO does not support '{name}', which depends on"
-                            " enumerated sites of a previous step of `scan`."
+                            f"TraceEnum_ELBO does not support '{name}', which may depend"
+                            " on enumerated sites of a previous step of `scan`, or of a"
+                            " `scan` that has ended."
                         )
 
                 # compute log measure
@@ -1053,6 +1071,8 @@ def get_importance_trace_enum(
                     # dice factor
                     if not site["infer"].get("enumerate") == "parallel":
                         log_measure = log_measure - funsor.ops.detach(log_measure)
+                    if not dim_to_name:
+                        log_measure = jnp.squeeze(log_measure)
                     site["log_measure"] = to_funsor(
                         log_measure, output=funsor.Real, dim_to_name=dim_to_name
                     )
@@ -1142,7 +1162,7 @@ class TraceEnum_ELBO(ELBO):
 
     .. warning:: Guides for the latent sites of
         :func:`~numpyro.contrib.control_flow.scan` are not supported, and neither are
-        sites that depend on its enumerated sites from a previous step.
+        sites that depend on its enumerated sites from a previous step or after it ends.
 
     References
 
