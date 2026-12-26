@@ -256,18 +256,7 @@ def _check_static_supports(
     model_args: ModelArgs,
     model_kwargs: ModelKwargs,
 ) -> None:
-    """Raise a `ValueError` if the support of a site in `sites` depends on the values of other sites.
-
-    The model is run once more, with every latent site set to its value in `model_trace`, and
-    the lower and upper bounds of each site's `support` are read from that run. `eval_provenance`
-    then gives the sites each bound depends on; every site in `sites` whose bounds depend on
-    another site is named in the error.
-
-    The check is needed because `DiscreteGibbs` and `MixedHMC` read each support size and lower
-    bound only once, from `model_trace` (one draw of the model; see `_flat_support_sizes` and
-    `_flat_support_lows`), so a support that depends on other sites would stay as it was in
-    that draw.
-    """
+    """Raise a `ValueError` if the support of a site in `sites` depends on other latent sites."""
     values = {
         **model_kwargs.get(GIBBS_SITES_KWARG, {}),
         **{
@@ -276,7 +265,7 @@ def _check_static_supports(
         },
     }
 
-    def support_bounds(**values: Any) -> list[list[Any]]:
+    def support_bounds(values: SiteValues) -> list[list[Any]]:
         with trace() as tr, seed(rng_seed=0):
             model(*model_args, **with_conditioning(model_kwargs, values))
         return [
@@ -287,7 +276,7 @@ def _check_static_supports(
             for name in sites
         ]
 
-    provenance = eval_provenance(support_bounds, **values)
+    provenance = eval_provenance(support_bounds, values=values)
     dynamic = [
         name for name, deps in zip(sites, provenance) if frozenset().union(*deps)
     ]

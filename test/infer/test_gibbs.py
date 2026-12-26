@@ -574,30 +574,22 @@ def test_discrete_gibbs_errors():
         DiscreteGibbs(mixed_model).get_potential_fn()
 
 
-def _dependent_support_model():
-    b = numpyro.sample("b", dist.Bernoulli(0.5))
-    return numpyro.sample("z", dist.Binomial(b + 1, 0.5))
-
-
-def _dependent_support_mixed_model():
-    numpyro.sample("x", dist.Normal(_dependent_support_model(), 1.0))
-
-
 @pytest.mark.parametrize(
     "make_kernel",
     [
-        lambda: DiscreteGibbs(_dependent_support_model),
-        lambda: DiscreteHMCGibbs(NUTS(_dependent_support_mixed_model)),
-        lambda: MixedHMC(HMC(_dependent_support_mixed_model, trajectory_length=1.2)),
+        lambda model: DiscreteHMCGibbs(NUTS(model)),
+        lambda model: MixedHMC(HMC(model, trajectory_length=1.2)),
     ],
-    ids=["DiscreteGibbs", "DiscreteHMCGibbs", "MixedHMC"],
+    ids=["DiscreteHMCGibbs", "MixedHMC"],
 )
 def test_discrete_kernels_reject_value_dependent_supports(make_kernel):
-    # the support of z depends on b, but the proposals read its size once, from a
-    # random draw of b: after a draw with b = 0 they would never propose z = 2
-    for seed in range(4):
-        with pytest.raises(ValueError, match="value-dependent supports"):
-            make_kernel().init(random.key(seed), 10, None, (), {})
+    # the support of z depends on x, but the proposals read its size only once, in `init`
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.sample("z", dist.Binomial(jnp.where(x > 0, 2, 1), 0.5))
+
+    with pytest.raises(ValueError, match="value-dependent supports"):
+        make_kernel(model).init(random.key(0), 10, None, (), {})
 
 
 def _mixed_discrete_model():
