@@ -142,6 +142,9 @@ class DiscreteHMCGibbs(Gibbs):
         discrete latent site, we can specify `infer={'enumerate': 'parallel'}` keyword in its
         corresponding :func:`~numpyro.primitives.sample` statement.
 
+    .. note:: The support of each discrete latent site must not depend on the values of other
+        sites.
+
     :param inner_kernel: One of :class:`~numpyro.infer.hmc.HMC` or :class:`~numpyro.infer.hmc.NUTS`.
     :param bool random_walk: If False, Gibbs sampling will be used to draw a sample from the
         conditional `p(gibbs_site | remaining sites)`. Otherwise, a sample will be drawn uniformly

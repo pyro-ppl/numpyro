@@ -15,6 +15,7 @@ import jax.numpy as jnp
 from numpyro._typing import ConstrainFn, ModelArgs, ModelKwargs, ModelT, SiteValues
 from numpyro.infer.gibbs import (
     ModelWrapper,
+    _check_static_supports,
     _flat_support_lows,
     _flat_support_sizes,
     _offset_proposal,
@@ -40,6 +41,9 @@ class MixedHMC(MCMCKernel):
 
     .. note:: The number of discrete sites to update at each MCMC iteration
         (`n_D` in reference [1]) is fixed at value 1.
+
+    .. note:: The support of each discrete latent site must not depend on the values of other
+        sites.
 
     **References**
 
@@ -173,6 +177,13 @@ class MixedHMC(MCMCKernel):
             raise ValueError(
                 "Cannot detect any discrete latent variables in the model."
             )
+        _check_static_supports(
+            conditioned(self._model),
+            model_trace,
+            self._gibbs_sites,
+            model_args,
+            model_kwargs,
+        )
         self._support_sizes_flat = _flat_support_sizes(model_trace, self._gibbs_sites)
         self._support_lows_flat = _flat_support_lows(model_trace, self._gibbs_sites)
         if self._num_discrete_updates is None:
