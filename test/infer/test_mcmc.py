@@ -19,6 +19,7 @@ import numpyro.distributions as dist
 from numpyro.distributions.transforms import AffineTransform
 from numpyro.infer import AIES, ESS, HMC, MCMC, NUTS, SA, BarkerMH, init_to_value
 from numpyro.infer.hmc import hmc
+from numpyro.infer.hmc_util import euclidean_kinetic_energy
 from numpyro.infer.reparam import TransformReparam
 from numpyro.infer.sa import _get_proposal_loc_and_scale, _numpy_delete
 from numpyro.infer.util import initialize_model
@@ -226,6 +227,20 @@ def test_improper_normal(max_tree_depth):
     mcmc.run(random.key(0), data)
     samples = mcmc.get_samples()
     assert_allclose(jnp.mean(samples["loc"], 0), true_coef, atol=0.007)
+
+
+def test_kinetic_fn_must_be_euclidean():
+    # the momentum is drawn from N(0, M), which is exp(-K) only for the euclidean K
+    def potential_fn(z):
+        return 0.5 * jnp.sum(z**2)
+
+    def kinetic_fn(inverse_mass_matrix, r):
+        return jnp.sum(inverse_mass_matrix * r**2)
+
+    init_args = (random.key(0), 10, jnp.array(0.0), (), {})
+    with pytest.raises(ValueError, match="euclidean kinetic energy"):
+        HMC(potential_fn=potential_fn, kinetic_fn=kinetic_fn).init(*init_args)
+    HMC(potential_fn=potential_fn, kinetic_fn=euclidean_kinetic_energy).init(*init_args)
 
 
 @pytest.mark.parametrize(
