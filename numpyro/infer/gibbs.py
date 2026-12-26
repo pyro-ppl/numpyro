@@ -42,6 +42,7 @@ from numpyro.infer.util import (
     potential_energy,
     transform_fn,
 )
+from numpyro.ops.provenance import eval_provenance
 from numpyro.util import cond, fori_loop, identity, is_prng_key
 
 __all__ = [
@@ -246,6 +247,44 @@ def _flat_support_lows(model_trace: TraceT, sites: Sequence[str]) -> np.ndarray:
         for name in sites
     }
     return np.concatenate([np.ravel(leaf) for leaf in jax.tree.leaves(lows)])
+
+
+def _check_static_supports(
+    model: ModelT,
+    model_trace: TraceT,
+    sites: Sequence[str],
+    model_args: ModelArgs,
+    model_kwargs: ModelKwargs,
+) -> None:
+    """Raise a `ValueError` if the support of a site in `sites` depends on other latent sites."""
+    values = {
+        **model_kwargs.get(GIBBS_SITES_KWARG, {}),
+        **{
+            name: model_trace[name]["value"]
+            for name in latent_sample_sites(model_trace)
+        },
+    }
+
+    def support_bounds(values: SiteValues) -> list[list[Any]]:
+        with trace() as tr, seed(rng_seed=0):
+            model(*model_args, **with_conditioning(model_kwargs, values))
+        return [
+            [
+                getattr(tr[name]["fn"].support, bound, 0)
+                for bound in ("lower_bound", "upper_bound")
+            ]
+            for name in sites
+        ]
+
+    provenance = eval_provenance(support_bounds, values=values)
+    dynamic = [
+        name for name, deps in zip(sites, provenance) if frozenset().union(*deps)
+    ]
+    if dynamic:
+        raise ValueError(
+            f"The supports of the discrete sites {dynamic} depend on the values of other "
+            "sites; discrete Gibbs updates do not support value-dependent supports."
+        )
 
 
 def subsample_plate_sizes(model_trace: TraceT) -> dict[str, tuple[int, int]]:
@@ -1192,7 +1231,7 @@ class DiscreteGibbs(MCMCKernel):
     The potential is the negative log joint of the model at the block's (constrained) values,
     with every other latent site fixed to the conditioning values passed through the model
     keyword arguments; sites marked `infer={"enumerate": "parallel"}` are marginalized exactly
-    as in HMC.
+    as in HMC. The support of each discrete site must not depend on the values of other sites.
 
     :param model: the model.
     :param bool random_walk: uniform proposals over the support instead of the exact
@@ -1278,6 +1317,9 @@ class DiscreteGibbs(MCMCKernel):
                 f"DiscreteGibbs cannot sample the latent sites {others}; condition on them "
                 "or use DiscreteGibbs as a block of Gibbs."
             )
+        _check_static_supports(
+            conditioned(self._model), model_trace, sites, model_args, model_kwargs
+        )
         self._sites = sites
         self._support_sizes_flat = _flat_support_sizes(model_trace, sites)
         self._support_lows_flat = _flat_support_lows(model_trace, sites)

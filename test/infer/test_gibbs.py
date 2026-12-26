@@ -574,6 +574,27 @@ def test_discrete_gibbs_errors():
         DiscreteGibbs(mixed_model).get_potential_fn()
 
 
+@pytest.mark.parametrize(
+    "make_kernel",
+    [
+        lambda model: DiscreteHMCGibbs(NUTS(model)),
+        lambda model: MixedHMC(HMC(model, trajectory_length=1.2)),
+    ],
+    ids=["DiscreteHMCGibbs", "MixedHMC"],
+)
+def test_discrete_kernels_reject_value_dependent_supports(make_kernel):
+    # the lower bound of y depends on the discrete site b and the upper bound of z on the
+    # continuous site x, but the proposals read the supports only once, in `init`
+    def model():
+        b = numpyro.sample("b", dist.Bernoulli(0.5))
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.sample("y", dist.DiscreteUniform(b, 2))
+        numpyro.sample("z", dist.Binomial(jnp.where(x > 0, 2, 1), 0.5))
+
+    with pytest.raises(ValueError, match=r"\['y', 'z'\] .* value-dependent supports"):
+        make_kernel(model).init(random.key(0), 10, None, (), {})
+
+
 def _mixed_discrete_model():
     c = numpyro.sample("c", dist.Bernoulli(0.7))
     z = numpyro.sample("z", dist.Normal(0.0, 1.0))
