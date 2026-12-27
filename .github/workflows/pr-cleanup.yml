@@ -6,14 +6,11 @@
 #
 # This deliberately does not run on pull_request: a fork's run only gets a
 # read-only token whatever `permissions` says, so it cannot remove labels, and
-# a first-time contributor's run waits for approval. Instead it sweeps every
-# closed pull request that still has either label: right after a merge (a push to
-# master), and daily for those closed without merging.
+# a first-time contributor's run waits for approval. Instead a daily run sweeps
+# every closed pull request that still has either label.
 name: PR Cleanup
 
 on:
-  push:
-    branches: [master]
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
@@ -39,16 +36,11 @@ jobs:
                 per_page: 100,
               });
               for (const { number } of closed.filter((item) => item.pull_request)) {
-                try {
-                  await github.rest.issues.removeLabel({
-                    ...context.repo,
-                    issue_number: number,
-                    name: label,
-                  });
-                  core.info(`Removed "${label}" from #${number}.`);
-                } catch (error) {
-                  // Someone else removed the label in the meantime.
-                  if (error.status !== 404) throw error;
-                }
+                await github.rest.issues.removeLabel({
+                  ...context.repo,
+                  issue_number: number,
+                  name: label,
+                });
+                core.info(`Removed "${label}" from #${number}.`);
               }
             }
