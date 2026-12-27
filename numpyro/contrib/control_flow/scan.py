@@ -147,6 +147,7 @@ def scan_enum(
     xs_ = jax.tree.map(lambda x: x[unroll_steps:], xs)
 
     carry_shapes = []
+    scan_id = object()  # tells the sites of this `scan` from those of another one
 
     def body_fn(wrapped_carry, x, prefix=None):
         i, rng_key, carry = wrapped_carry
@@ -155,7 +156,9 @@ def scan_enum(
 
         # we need to tell unconstrained messenger in potential energy computation
         # that only the item at time `i` is needed when transforming
-        fn = handlers.infer_config(f, config_fn=lambda msg: {"_scan_current_index": i})
+        fn = handlers.infer_config(
+            f, config_fn=lambda msg: {"_scan_current_index": i, "_scan_id": scan_id}
+        )
 
         seeded_fn = handlers.seed(fn, subkey) if subkey is not None else fn
         for subs_type, subs_map in substitute_stack:
@@ -164,6 +167,12 @@ def scan_enum(
                 seeded_fn = handlers.condition(seeded_fn, condition_fn=subs_fn)
             elif subs_type == "substitute":
                 seeded_fn = handlers.substitute(seeded_fn, substitute_fn=subs_fn)
+            elif subs_type == "replay":
+                # only the subsample indices: replaying sample sites is not supported
+                plates = OrderedDict(
+                    (k, v) for k, v in subs_map.items() if v["type"] == "plate"
+                )
+                seeded_fn = handlers.replay(seeded_fn, trace=plates)
 
         if init:
             # handler the name to match the pattern of sakkar_bilmes product
