@@ -167,6 +167,12 @@ def scan_enum(
                 seeded_fn = handlers.condition(seeded_fn, condition_fn=subs_fn)
             elif subs_type == "substitute":
                 seeded_fn = handlers.substitute(seeded_fn, substitute_fn=subs_fn)
+            elif subs_type == "replay":
+                # only the subsample indices: replaying sample sites is not supported
+                plates = OrderedDict(
+                    (k, v) for k, v in subs_map.items() if v["type"] == "plate"
+                )
+                seeded_fn = handlers.replay(seeded_fn, trace=plates)
 
         if init:
             # handler the name to match the pattern of sakkar_bilmes product

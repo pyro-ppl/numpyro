@@ -2788,3 +2788,26 @@ def test_trace_enum_elbo_mask_false():
         random.key(0), {}, model, lambda: None
     )
     assert_equal(loss, 0.0, prec=1e-5)
+
+
+def test_trace_enum_elbo_scan_uses_the_minibatch_of_the_guide():
+    data = jnp.arange(6.0)
+
+    def model():
+        with pyro.plate("N", 6, subsample_size=2):
+            x = pyro.sample("x", dist.Normal(0.0, 1.0))
+
+        def transition(carry, _):
+            with pyro.plate("N", 6, subsample_size=2) as idx:
+                pyro.sample("y", dist.Normal(x, 1.0), obs=data[idx])
+            return carry, None
+
+        scan(transition, None, None, length=3)
+
+    def guide():
+        with pyro.plate("N", 6, subsample_size=2) as idx:
+            pyro.sample("x", dist.Delta(data[idx]))
+
+    args = random.key(0), {}, model, guide
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=1).loss(*args)
+    assert_equal(actual_loss, infer.Trace_ELBO().loss(*args), prec=1e-5)

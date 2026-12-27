@@ -1027,7 +1027,8 @@ def get_importance_trace_enum(
                                 "TraceEnum_ELBO cannot identify the time dimension of the"
                                 f" `scan` site '{name}'. If it does not use all the"
                                 " enumerated sites outside of the `scan`, try sampling"
-                                " the unused ones first or increasing `max_plate_nesting`."
+                                " the unused ones first, adding them to its parameters"
+                                " multiplied by 0, or increasing `max_plate_nesting`."
                             )
                     site["log_prob"] = to_funsor(
                         log_prob, output=funsor.Real, dim_to_name=dim_to_name
