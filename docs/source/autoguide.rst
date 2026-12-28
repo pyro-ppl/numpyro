@@ -63,6 +63,14 @@ AutoMultivariateNormal
     :show-inheritance:
     :member-order: bysource
 
+AutoBatchedMultivariateNormal
+-----------------------------
+.. autoclass:: numpyro.infer.autoguide.AutoBatchedMultivariateNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 AutoIAFNormal
 -------------
 .. autoclass:: numpyro.infer.autoguide.AutoIAFNormal
@@ -82,6 +90,14 @@ AutoLaplaceApproximation
 AutoLowRankMultivariateNormal
 -----------------------------
 .. autoclass:: numpyro.infer.autoguide.AutoLowRankMultivariateNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+AutoBatchedLowRankMultivariateNormal
+------------------------------------
+.. autoclass:: numpyro.infer.autoguide.AutoBatchedLowRankMultivariateNormal
     :members:
     :undoc-members:
     :show-inheritance:
