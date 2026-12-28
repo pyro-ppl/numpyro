@@ -25,7 +25,7 @@ from numpyro.distributions import constraints
 from numpyro.distributions.transforms import biject_to
 from numpyro.distributions.util import is_identically_one, sum_rightmost
 from numpyro.handlers import condition, replay, seed, substitute, trace
-from numpyro.infer.initialization import init_to_uniform, init_to_value
+from numpyro.infer.initialization import _value_shape, init_to_uniform, init_to_value
 from numpyro.primitives import Messenger
 from numpyro.util import (
     _validate_model,
@@ -386,13 +386,9 @@ def _check_init_shape(init_strategy):
     def substitute_fn(site):
         value = init_strategy(site)
         if value is not None and site["type"] == "sample" and not site["is_observed"]:
-            shape = site["fn"].shape(site["kwargs"]["sample_shape"])
-            # A valid value can have more dims on the left (a series for a `scan` site)
-            # and more elements in a dim of size 1 (a support with array bounds).
-            dims = jnp.shape(value)[jnp.ndim(value) - len(shape) :]
-            if len(dims) != len(shape) or any(
-                n not in (1, dim) for n, dim in zip(shape, dims)
-            ):
+            shape = _value_shape(site)
+            # more dims on the left are valid, e.g. a series for a `scan` site
+            if jnp.shape(value)[max(jnp.ndim(value) - len(shape), 0) :] != shape:
                 raise ValueError(
                     f"Init value for site '{site['name']}' has shape "
                     f"{jnp.shape(value)}, but the site has shape {shape}."
@@ -911,8 +907,8 @@ def initialize_model(
         # `scan` samples the steps after a short series, so each chain needs its own
         # draw. A scalar is broadcast, never a short series.
         if all(
-            jnp.ndim(values[k]) == 0
-            or jnp.size(values[k]) == jnp.size(constrained_values[k])
+            np.ndim(values[k]) == 0
+            or np.size(values[k]) == np.size(constrained_values[k])
             for k in init_values
         ):
             init_strategy = _init_to_unconstrained_value(values=init_values)

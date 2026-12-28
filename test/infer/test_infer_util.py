@@ -571,25 +571,74 @@ def test_init_to_value_has_site_shape():
     assert (z["series"][0, 3:] != z["series"][1, 3:]).all()
 
 
-@pytest.mark.filterwarnings("ignore:Missing a plate statement")
 @pytest.mark.parametrize(
     "init_strategy",
     [
         init_to_uniform,
-        init_to_value(values={"x": np.ones(3), "x_plate": np.ones((4, 3))}),
+        init_to_value(values={"x": 1.0, "x_repeat": 1.0, "x_batch": 1.0}),
+        init_to_value(
+            values={
+                "x": np.ones(3),
+                "x_repeat": np.ones((2, 3)),
+                "x_batch": np.ones((4, 3)),
+            }
+        ),
     ],
-    ids=["init_to_uniform", "init_to_value"],
+    ids=["init_to_uniform", "scalar", "full"],
 )
-def test_initialize_model_value_shape_differs_from_fn_shape(init_strategy):
+def test_init_value_shape_with_array_bounds(init_strategy):
     def model():
         # the bounds add elements to the values, but not to `fn.shape()`
         support = constraints.greater_than(np.zeros(3))
         numpyro.sample("x", dist.ImproperUniform(support, (), ()))
-        with numpyro.plate("N", 4, dim=-2):
-            numpyro.sample("x_plate", dist.ImproperUniform(support, (), ()))
+        numpyro.sample(
+            "x_repeat", dist.ImproperUniform(support, (), ()), sample_shape=(2,)
+        )
+        numpyro.sample("x_batch", dist.ImproperUniform(support, (4, 1), ()))
 
+    info = initialize_model(random.key(0), model, init_strategy=init_strategy)
+    shapes = {k: info.model_trace[k]["value"].shape for k in info.param_info.z}
+    assert shapes == {"x": (3,), "x_repeat": (2, 3), "x_batch": (4, 3)}
+
+
+def test_init_shape_check_skips_other_sites():
+    def model():
+        w = numpyro.param("w", 1.0)
+        numpyro.sample("x", dist.Normal(w, np.ones(2)), sample_shape=(3,))
+        numpyro.sample("y", dist.Normal(0.0, np.ones(2)))
+        numpyro.sample("obs", dist.Normal(0.0, np.ones(4)), obs=np.zeros(4))
+
+    # only unobserved samples are checked, and `None` leaves "y" unchanged
+    values = {"w": 2.0, "obs": 0.0, "x": np.zeros((3, 2))}
+    z = initialize_model(
+        random.key(0), model, init_strategy=lambda site: values.get(site["name"])
+    )[0].z
+    assert {k: v.shape for k, v in z.items()} == {"x": (3, 2), "y": (2,)}
+
+
+@pytest.mark.parametrize("value", [np.zeros(5), [0.0] * 5], ids=["numpy", "list"])
+def test_init_to_value_full_scan_series(value):
+    def model():
+        def step(carry, _):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5)
+
+    init_strategy = init_to_value(values={"x": value})
     z = initialize_model(random.key(0), model, init_strategy=init_strategy)[0].z
-    assert {k: v.shape for k, v in z.items()} == {"x": (3,), "x_plate": (4, 3)}
+    assert_allclose(z["x"], np.zeros(5))
+
+
+def test_init_value_larger_than_plate_of_size_one():
+    def model():
+        with numpyro.plate("N", 1):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initialize_model(
+            random.key(0), model, init_strategy=init_to_value(values={"x": np.zeros(3)})
+        )
 
 
 @pytest.mark.parametrize("initializer", [find_valid_initial_params, initialize_model])

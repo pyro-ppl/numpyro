@@ -11,6 +11,18 @@ from numpyro.distributions import biject_to
 from numpyro.util import find_stack_level, not_jax_tracer
 
 
+def _value_shape(site):
+    # array bounds of a support can add elements that `fn.shape()` does not have
+    shape = site["fn"].shape()
+    if not site["fn"].support.is_discrete:
+        from numpyro.infer.util import helpful_support_errors
+
+        with helpful_support_errors(site):
+            transform = biject_to(site["fn"].support)
+        shape = transform.forward_shape(transform.inverse_shape(shape))
+    return site["kwargs"]["sample_shape"] + shape
+
+
 def init_to_median(site=None, num_samples=15):
     """
     Initialize to the prior median. For priors with no `.sample` method implemented,
@@ -158,10 +170,9 @@ def init_to_value(site=None, values={}):
 
     if site["type"] == "sample" and not site["is_observed"]:
         if site["name"] in values:
-            value = values[site["name"]]
-            shape = site["fn"].shape(site["kwargs"]["sample_shape"])
+            value = jnp.asarray(values[site["name"]])
             try:
-                return jnp.broadcast_to(value, shape)
+                return jnp.broadcast_to(value, _value_shape(site))
             except ValueError:
                 # can still be valid, e.g. a series for a `scan` site;
                 # `initialize_model` checks it
