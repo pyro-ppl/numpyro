@@ -55,6 +55,7 @@ from numpyro.distributions.util import (
     matrix_to_tril_vec,
     multinomial,
     signed_stick_breaking_tril,
+    studentt_log_cdf,
     sum_rightmost,
     vec_to_tril_matrix,
 )
@@ -858,6 +859,27 @@ CONTINUOUS = [
         15.0,
         np.array([3.0]),
         np.array([[1.0, 0.0], [0.5, 1.0]]),
+    ),
+    T(
+        dist.SkewMultivariateStudentT,
+        15.0,
+        0.0,
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([2.0, -1.0]),
+    ),
+    T(
+        dist.SkewMultivariateStudentT,
+        np.array([12.0, 15.0, 20.0]),
+        np.arange(6, dtype=np.float32).reshape((3, 2)),
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([[2.0, -1.0], [0.0, 0.0], [-4.0, 3.0]]),
+    ),
+    T(
+        dist.SkewMultivariateStudentT,
+        15.0,
+        np.ones(3),
+        np.broadcast_to(np.identity(3), (2, 1, 3, 3)),
+        np.arange(12, dtype=np.float32).reshape((4, 3)) - 5.0,
     ),
     T(
         dist.MultivariateStudentT,
@@ -1682,6 +1704,7 @@ def test_sample_gradient(jax_dist, sp_dist, params):
         "LKJ": ["concentration"],
         "LKJCholesky": ["concentration"],
         "StudentT": ["df"],
+        "SkewMultivariateStudentT": ["df"],
     }.get(jax_dist.__name__, [])
 
     if (
@@ -4984,6 +5007,192 @@ def test_dirichlet_multinomial_abstract_total_count():
     x = dist.DirichletMultinomial(concentration=probs, total_count=10).sample(key)
     y = jax.jit(f)(x)
     assert_allclose(x, y, rtol=1e-6)
+
+
+def test_studentt_log_cdf():
+    df = np.array([1.0, 1.5, 3.0, 30.0, 200.0])[:, None]
+    # Includes the points +-2, where the method of evaluation changes.
+    value = np.array([-30.0, -5.0, -2.0, -1.0, 0.0, 0.5, 2.0, 3.0, 10.0])
+    df, value = np.broadcast_arrays(df, value)
+    expected = np.log(osp.t.cdf(value, df))
+    assert_allclose(studentt_log_cdf(df, value), expected, rtol=1e-5, atol=1e-6)
+
+    grad_df, grad_value = grad(lambda *x: studentt_log_cdf(*x).sum(), (0, 1))(df, value)
+    assert_allclose(
+        grad_value, np.exp(osp.t.logpdf(value, df) - expected), rtol=1e-4, atol=1e-6
+    )
+    eps = 1e-5 * df
+    difference = np.log(osp.t.cdf(value, df + eps)) - np.log(osp.t.cdf(value, df - eps))
+    assert_allclose(grad_df, difference / (2 * eps), rtol=1e-3, atol=1e-5)
+
+
+def _skew_multivariate_student_t_reference(value, df, loc, scale_tril, skewness):
+    value, loc, skewness = (np.asarray(x, float) for x in (value, loc, skewness))
+    scale_matrix = scale_tril @ scale_tril.T
+    diff, d = value - loc, scale_tril.shape[-1]
+    scaled = skewness / np.sqrt(np.diag(scale_matrix))
+    quad = diff @ np.linalg.solve(scale_matrix, diff)
+    arg = scaled @ diff * np.sqrt((df + d) / (df + quad))
+    return (
+        np.log(2.0)
+        + osp.multivariate_t(loc, scale_matrix, df=df).logpdf(value)
+        + np.log(osp.t.cdf(arg, df + d))
+    )
+
+
+@pytest.mark.parametrize("df", [0.5, 3.0, 50.0])
+def test_skew_multivariate_student_t_zero_skewness(df):
+    loc = np.array([1.0, -2.0])
+    scale_tril = np.array([[1.0, 0.0], [0.5, 2.0]])
+    d = dist.SkewMultivariateStudentT(df, loc, scale_tril, np.zeros(2))
+    mvt = dist.MultivariateStudentT(df, loc, scale_tril)
+    value = np.linspace(-5.0, 5.0, 20).reshape((10, 2))
+    assert_allclose(d.log_prob(value), mvt.log_prob(value), rtol=1e-5)
+    assert_allclose(d.mean, mvt.mean, rtol=1e-6)
+    assert_allclose(d.variance, mvt.variance, rtol=1e-6)
+
+
+def test_skew_multivariate_student_t_large_df():
+    # The skew-normal limit, with a float32 `gammaln` difference off by ~0.3.
+    df, skewness = 1e7, np.array([3.0])
+    d = dist.SkewMultivariateStudentT(df, 0.0, np.array([[2.0]]), skewness)
+    normal = osp.skewnorm(3.0, scale=2.0)
+    value = np.linspace(-3.0, 8.0, 12)
+    assert_allclose(d.log_prob(value[:, None]), normal.logpdf(value), rtol=1e-4)
+    assert_allclose(d.mean, [normal.mean()], rtol=1e-5)
+    assert_allclose(d.variance, [normal.var()], rtol=1e-5)
+
+
+@pytest.mark.parametrize("df", [0.7, 2.0, 10.0])
+def test_skew_multivariate_student_t_sample_distribution(df):
+    skewness = np.array([3.0])
+    d = dist.SkewMultivariateStudentT(df, np.array([0.5]), np.array([[2.0]]), skewness)
+    samples = np.asarray(d.sample(random.key(0), (20_000,)))[:, 0]
+
+    # Integrate the density over the finite variable u = arctan(x).
+    u = np.linspace(-np.pi / 2, np.pi / 2, 40_001)[1:-1]
+    density = np.exp(np.asarray(d.log_prob(np.tan(u)[:, None]), float))
+    cdf = osp_integrate.cumulative_trapezoid(density / np.cos(u) ** 2, u, initial=0.0)
+    assert_allclose(cdf[-1], 1.0, atol=2e-3)
+    ks_result = osp.kstest(samples, lambda x: np.interp(np.arctan(x), u, cdf))
+    assert ks_result.pvalue > 0.01
+
+
+@pytest.mark.parametrize("skewness", [(3.0, -1.0), (0.0, 0.0), (1e4, 1e4)])
+def test_skew_multivariate_student_t_sample_moments(skewness):
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    d = dist.SkewMultivariateStudentT(12.0, np.ones(2), scale_tril, np.array(skewness))
+    samples = np.asarray(d.sample(random.key(1), (200_000,)))
+    assert_allclose(samples.mean(0), d.mean, atol=0.02)
+    assert_allclose(np.cov(samples.T), d.covariance_matrix, atol=0.04)
+    assert_allclose(jnp.diagonal(d.covariance_matrix), d.variance, rtol=1e-5)
+
+
+def test_skew_multivariate_student_t_undefined_moments():
+    d = dist.SkewMultivariateStudentT(
+        np.array([0.5, 1.5, 3.0]), 0.0, np.array([[1.0]]), np.array([1.0])
+    )
+    assert_array_equal(jnp.isinf(d.mean[:, 0]), [True, False, False])
+    assert_array_equal(jnp.isnan(d.variance[:, 0]), [True, False, False])
+    assert_array_equal(jnp.isinf(d.variance[:, 0]), [False, True, False])
+    assert_array_equal(jnp.isnan(d.covariance_matrix[:, 0, 0]), [True, True, False])
+
+
+def test_skew_multivariate_student_t_independent_batch_samples():
+    # A shared df must not share the mixing variable across the batch.
+    d = dist.SkewMultivariateStudentT(1.0, np.zeros((2, 1)), np.eye(1), np.ones(1))
+    samples = np.log(np.abs(d.sample(random.key(0), (20_000,))[..., 0]))
+    assert abs(np.corrcoef(samples.T)[0, 1]) < 0.03
+
+
+@pytest.mark.parametrize(
+    "df, value, skewness",
+    [
+        (100.0, (-20.0, -20.0), (5.0, 5.0)),  # the cdf underflows in float32
+        (3.0, (-1e3, 1e3), (1e2, -1e2)),
+        (0.5, (1e3, 1e3), (1e3, 1e3)),
+        (5.0, (0.0, 0.0), (0.0, 0.0)),
+        (5.0, (1.0, -1.0), (1e5, 1e5)),
+    ],
+)
+def test_skew_multivariate_student_t_stability(df, value, skewness):
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.0]])
+    params = (df, np.zeros(2), scale_tril, np.array(skewness))
+    value = np.array(value)
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateStudentT(*params).log_prob(value)
+
+    def total_sample(*params):
+        d = dist.SkewMultivariateStudentT(*params)
+        return d.sample(random.key(0), (5,)).sum()
+
+    reference = _skew_multivariate_student_t_reference
+    assert_allclose(log_prob(value, *params), reference(value, *params), rtol=1e-5)
+
+    grads = grad(log_prob, (0, 1, 2, 3, 4))(value, *params)
+    for g in (*grads, *grad(total_sample, (0, 1, 2, 3))(*params)):
+        assert jnp.all(jnp.isfinite(g))
+
+    # Compare with central differences of the float64 reference.
+    args = (value, *params)
+    for i in (0, 1, 2, 4):
+        for j in np.ndindex(np.shape(args[i])):
+            step = 1e-6 * max(1.0, abs(np.asarray(args[i])[j]))
+            shifted = []
+            for sign in (1, -1):
+                new = np.array(args[i], float)
+                new[j] += sign * step
+                shifted.append(reference(*args[:i], new, *args[i + 1 :]))
+            expected = (shifted[0] - shifted[1]) / (2 * step)
+            assert_allclose(grads[i][j], expected, rtol=1e-3, atol=1e-4)
+
+
+@pytest.mark.parametrize("jit", [False, True])
+@pytest.mark.parametrize("value_batch", [(), (3,), (5, 4, 1)])
+@pytest.mark.parametrize(
+    "df_batch, loc_batch, tril_batch, skew_batch",
+    [
+        ((), (), (), ()),
+        ((3,), (), (), ()),
+        ((), (4, 1), (3,), ()),
+        ((4, 1), (), (), (3,)),
+        ((), (3,), (4, 1), (1,)),
+        ((1,), (), (4, 3), (4, 1)),
+    ],
+)
+def test_skew_multivariate_student_t_broadcasting(
+    df_batch, loc_batch, tril_batch, skew_batch, value_batch, jit
+):
+    rng = np.random.default_rng(0)
+    df = rng.uniform(3.0, 8.0, size=df_batch)
+    loc = rng.normal(size=loc_batch + (2,))
+    scale_tril = np.tril(rng.uniform(0.5, 1.5, size=tril_batch + (2, 2)))
+    skewness = rng.normal(size=skew_batch + (2,))
+    value = rng.normal(size=value_batch + (2,))
+    params = (df, loc, scale_tril, skewness)
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateStudentT(*params).log_prob(value)
+
+    d = dist.SkewMultivariateStudentT(*params)
+    batch_shape = np.broadcast_shapes(df_batch, loc_batch, tril_batch, skew_batch)
+    assert d.batch_shape == batch_shape
+    assert d.sample(random.key(0), (7,)).shape == (7, *batch_shape, 2)
+    assert d.mean.shape == d.variance.shape == (*batch_shape, 2)
+    assert d.covariance_matrix.shape == (*batch_shape, 2, 2)
+
+    actual = (jax.jit(log_prob) if jit else log_prob)(value, *params)
+    shape = np.broadcast_shapes(value_batch, batch_shape)
+    assert actual.shape == shape
+    full = [
+        np.broadcast_to(x, shape + event)
+        for x, event in zip((value, *params), ((2,), (), (2,), (2, 2), (2,)))
+    ]
+    expected = np.empty(shape)
+    for i in np.ndindex(*shape):
+        expected[i] = _skew_multivariate_student_t_reference(*(x[i] for x in full))
+    assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
 
 
 def test_normal_log_cdf():

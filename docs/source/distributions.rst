@@ -412,6 +412,14 @@ RelaxedBernoulliLogits
     :show-inheritance:
     :member-order: bysource
 
+SkewMultivariateStudentT
+^^^^^^^^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.continuous.SkewMultivariateStudentT
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 SoftLaplace
 ^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.SoftLaplace

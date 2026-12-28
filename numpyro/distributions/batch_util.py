@@ -37,6 +37,7 @@ from numpyro.distributions.continuous import (
     MultivariateStudentT,
     Pareto,
     RelaxedBernoulliLogits,
+    SkewMultivariateStudentT,
     StudentT,
     Uniform,
 )
@@ -321,6 +322,15 @@ def _vmap_over_car(
     else:
         assert adj_matrix is None
     return dist_axes
+
+
+@vmap_over.register
+def _vmap_over_skew_multivariate_student_t(
+    dist: SkewMultivariateStudentT, df=None, loc=None, scale_tril=None, skewness=None
+):
+    return _default_vmap_over(
+        dist, df=df, loc=loc, scale_tril=scale_tril, skewness=skewness
+    )
 
 
 @vmap_over.register
