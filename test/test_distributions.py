@@ -890,6 +890,30 @@ CONTINUOUS = [
         np.array([[1.0, 0.0], [0.5, 1.0]]),
     ),
     T(
+        dist.SkewMultivariateNormal,
+        0.0,
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([2.0, -1.0]),
+    ),
+    T(
+        dist.SkewMultivariateNormal,
+        np.array([1.0, 3.0]),
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.zeros(2),
+    ),
+    T(
+        dist.SkewMultivariateNormal,
+        np.arange(6, dtype=np.float32).reshape((3, 2)),
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([[2.0, -1.0], [0.0, 0.0], [-4.0, 3.0]]),
+    ),
+    T(
+        dist.SkewMultivariateNormal,
+        np.ones(3),
+        np.broadcast_to(np.identity(3), (2, 1, 3, 3)),
+        np.arange(12, dtype=np.float32).reshape((4, 3)) - 5.0,
+    ),
+    T(
         dist.LowRankMultivariateNormal,
         np.zeros(2),
         np.array([[1.0], [0.0]]),
@@ -7079,3 +7103,145 @@ def test_beta_icdf_median():
     expected = osp.beta(0.5, 0.3).ppf(np.asarray(q))
     assert_allclose(d.icdf(q), expected, rtol=1e-4)
     assert_allclose(vmap(grad(d.icdf))(q), jnp.exp(-d.log_prob(expected)), rtol=1e-4)
+
+
+def test_skew_multivariate_normal_matches_scipy_skewnorm():
+    loc, scale, skewness = 0.5, 2.0, 4.0
+    d = dist.SkewMultivariateNormal(
+        np.array([loc]), np.array([[scale]]), np.array([skewness])
+    )
+    reference = osp.skewnorm(skewness, loc=loc, scale=scale)
+    value = np.linspace(-15.0, 15.0, 31)
+    assert_allclose(d.log_prob(value[:, None]), reference.logpdf(value), rtol=1e-5)
+    assert_allclose(d.mean, [reference.mean()], rtol=1e-5)
+    assert_allclose(d.variance, [reference.var()], rtol=1e-5)
+    samples = d.sample(random.key(0), (20_000,))[:, 0]
+    assert osp.kstest(np.asarray(samples), reference.cdf).pvalue > 0.01
+
+
+def test_skew_multivariate_normal_zero_skewness():
+    loc = np.array([1.0, -2.0])
+    scale_tril = np.array([[1.0, 0.0], [0.5, 2.0]])
+    d = dist.SkewMultivariateNormal(loc, scale_tril, np.zeros(2))
+    mvn = dist.MultivariateNormal(loc, scale_tril=scale_tril)
+    value = mvn.sample(random.key(0), (10,))
+    assert_allclose(d.log_prob(value), mvn.log_prob(value), rtol=1e-5)
+    assert_allclose(d.mean, mvn.mean, rtol=1e-6)
+    assert_allclose(d.covariance_matrix, mvn.covariance_matrix, rtol=1e-6)
+
+
+@pytest.mark.parametrize("skewness", [(3.0, -1.0), (0.0, 0.0), (1e4, 1e4)])
+def test_skew_multivariate_normal_sample_moments(skewness):
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    d = dist.SkewMultivariateNormal(np.ones(2), scale_tril, np.array(skewness))
+    samples = np.asarray(d.sample(random.key(1), (200_000,)))
+    assert_allclose(samples.mean(0), d.mean, atol=0.02)
+    assert_allclose(np.cov(samples.T), d.covariance_matrix, atol=0.03)
+    assert_allclose(jnp.diagonal(d.covariance_matrix), d.variance, rtol=1e-5)
+
+
+def test_skew_multivariate_normal_density_matches_moments():
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    d = dist.SkewMultivariateNormal(0.0, scale_tril, np.array([3.0, -1.0]))
+    grid = np.linspace(-9.0, 9.0, 361)
+    points = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1)
+    weight = np.exp(np.asarray(d.log_prob(points), dtype=np.float64))
+    weight *= (grid[1] - grid[0]) ** 2
+    assert_allclose(weight.sum(), 1.0, atol=1e-4)
+    mean = np.einsum("ij,ijk->k", weight, points)
+    second = np.einsum("ij,ijk,ijl->kl", weight, points, points)
+    assert_allclose(mean, d.mean, atol=1e-4)
+    assert_allclose(second - np.outer(mean, mean), d.covariance_matrix, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "value, skewness",
+    [
+        ((-20.0, -20.0), (5.0, 5.0)),  # the normal cdf underflows
+        ((-1e3, 1e3), (1e3, -1e3)),
+        ((1e3, 1e3), (1e3, 1e3)),
+        ((0.0, 0.0), (0.0, 0.0)),
+        ((1.0, -1.0), (1e6, 1e6)),
+    ],
+)
+def test_skew_multivariate_normal_stability(value, skewness):
+    value, skewness, loc = np.array(value), np.array(skewness), np.zeros(2)
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.0]])
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateNormal(*params).log_prob(value)
+
+    def total_sample(*params):
+        d = dist.SkewMultivariateNormal(*params)
+        return d.sample(random.key(0), (5,)).sum()
+
+    precision = np.linalg.inv(scale_tril @ scale_tril.T)
+    scaled = skewness / np.sqrt((scale_tril**2).sum(-1))
+    arg = scaled @ value
+    expected = (
+        np.log(2.0)
+        + osp.multivariate_normal(loc, scale_tril @ scale_tril.T).logpdf(value)
+        + osp.norm.logcdf(arg)
+    )
+    assert_allclose(log_prob(value, loc, scale_tril, skewness), expected, rtol=1e-5)
+
+    grads = grad(log_prob, (0, 1, 2, 3))(value, loc, scale_tril, skewness)
+    # pdf / cdf; subtracting their logs would lose precision for large `arg`
+    hazard = np.sqrt(2 / np.pi) / scipy.special.erfcx(-arg / np.sqrt(2))
+    expected_grad = -precision @ value + hazard * scaled
+    assert_allclose(grads[0], expected_grad, rtol=1e-4, atol=1e-5)
+    assert_allclose(grads[1], -expected_grad, rtol=1e-4, atol=1e-5)
+    sample_grads = grad(total_sample, (0, 1, 2))(loc, scale_tril, skewness)
+    for g in (*grads, *sample_grads):
+        assert jnp.all(jnp.isfinite(g))
+
+
+@pytest.mark.parametrize("jit", [False, True])
+@pytest.mark.parametrize("value_batch", [(), (1,), (3,), (4, 1), (5, 4, 3)])
+@pytest.mark.parametrize(
+    "loc_batch, tril_batch, skew_batch",
+    [
+        ((), (), ()),
+        ((3,), (), ()),
+        ((), (3,), ()),
+        ((), (), (3,)),
+        ((4, 1), (3,), ()),
+        ((3,), (4, 1), (1,)),
+        ((), (4, 3), (4, 1)),
+    ],
+)
+def test_skew_multivariate_normal_broadcasting(
+    loc_batch, tril_batch, skew_batch, value_batch, jit
+):
+    rng = np.random.default_rng(0)
+    loc = rng.normal(size=loc_batch + (2,))
+    scale_tril = np.tril(rng.uniform(0.5, 1.5, size=tril_batch + (2, 2)))
+    skewness = rng.normal(size=skew_batch + (2,))
+    value = rng.normal(size=value_batch + (2,))
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateNormal(*params).log_prob(value)
+
+    d = dist.SkewMultivariateNormal(loc, scale_tril, skewness)
+    batch_shape = np.broadcast_shapes(loc_batch, tril_batch, skew_batch)
+    assert d.batch_shape == batch_shape
+    assert d.sample(random.key(0), (7,)).shape == (7, *batch_shape, 2)
+    assert d.mean.shape == d.variance.shape == (*batch_shape, 2)
+    assert d.covariance_matrix.shape == (*batch_shape, 2, 2)
+
+    actual = (jax.jit(log_prob) if jit else log_prob)(value, loc, scale_tril, skewness)
+    shape = np.broadcast_shapes(value_batch, batch_shape)
+    assert actual.shape == shape
+    values = np.broadcast_to(value, shape + (2,))
+    locs = np.broadcast_to(loc, shape + (2,))
+    trils = np.broadcast_to(scale_tril, shape + (2, 2))
+    skews = np.broadcast_to(skewness, shape + (2,))
+    expected = np.empty(shape)
+    for i in np.ndindex(*shape):
+        scaled = skews[i] / np.sqrt((trils[i] ** 2).sum(-1))
+        expected[i] = (
+            np.log(2.0)
+            + osp.multivariate_normal(locs[i], trils[i] @ trils[i].T).logpdf(values[i])
+            + osp.norm.logcdf(scaled @ (values[i] - locs[i]))
+        )
+    assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
