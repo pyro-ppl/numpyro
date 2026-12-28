@@ -179,7 +179,7 @@ TensorFlow Kernels
 ------------------
 
 Thin wrappers around TensorFlow Probability (TFP) MCMC kernels. For details on the TFP MCMC kernel interface,
-see `its TransitionKernel docs <https://www.tensorflow.org/probability/api_docs/python/tfp/substrates/jax/mcmc/TransitionKernel>`_.
+see `its TransitionKernel docs <https://www.tensorflow.org/probability/api_docs/python/tfp/mcmc/TransitionKernel>`_.
 
 .. automodule:: numpyro.contrib.tfp.mcmc
 

@@ -1122,6 +1122,51 @@ def test_SA_chain_gradient_free(num_chains):
     mcmc.run(random.key(0))
 
 
+def test_non_integer_mcmc_arguments():
+    def model():
+        numpyro.sample("x", dist.Normal())
+
+    with pytest.raises(TypeError):
+        MCMC(NUTS(model), num_warmup=5, num_samples=10.0)
+
+
+@pytest.mark.parametrize("event_shape", [(), (2,)])
+def test_SA_vectorized_chains(event_shape):
+    def model(mean):
+        numpyro.sample("x", dist.Normal(mean, 1.0).expand(event_shape))
+
+    def make(kernel, num_warmup):
+        return MCMC(
+            kernel,
+            num_warmup=num_warmup,
+            num_samples=10,
+            num_chains=2,
+            chain_method="vectorized",
+            progress_bar=False,
+        )
+
+    def run(mcmc, rng_key, mean, **kwargs):
+        mcmc.run(rng_key, mean, extra_fields=("mean_accept_prob",), **kwargs)
+        return (
+            mcmc.get_samples(group_by_chain=True)["x"],
+            mcmc.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
+        )
+
+    kernel = SA(model)
+    mcmc = make(kernel, 10)
+    x, _ = run(mcmc, random.key(0), 0.0)
+    assert x.shape == (2, 10, *event_shape)  # gh-2391; (2,) was silently (2, 10)
+    run(mcmc, random.key(1), 10.0)  # gh-2392: rerun must not vmap twice
+    # kernel reused with another num_warmup must match a fresh kernel
+    actual = run(make(kernel, 20), random.key(1), 10.0)
+    expected = run(make(SA(model), 20), random.key(1), 10.0)
+    jax.tree.map(assert_allclose, actual, expected)
+    # explicit init_params are honored
+    init = {"x": jnp.full((2, *event_shape), 100.0)}
+    x, _ = run(make(SA(model), 0), random.key(2), 0.0, init_params=init)
+    assert_allclose(x, 100.0, atol=10)
+
+
 def test_model_with_lift_handler():
     def model(data):
         c = numpyro.param("c", jnp.array(1.0), constraint=dist.constraints.positive)

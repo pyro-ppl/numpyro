@@ -94,4 +94,5 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 
 - Version lives in `numpyro/version.py` (`scripts/update_version.py` bumps it everywhere).
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
+- Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
 - PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.

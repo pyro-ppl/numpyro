@@ -192,7 +192,7 @@ def test_ravel_pytree(pytree):
     )
 
 
-@pytest.mark.parametrize("batch_shape", [(), (1,), (10,), (3, 4)])
+@pytest.mark.parametrize("batch_shape", [(), (0,), (1,), (10,), (3, 4), (0, 3), (3, 0)])
 @pytest.mark.parametrize("chunk_size", [None, 1, 5, 16])
 @pytest.mark.parametrize("xp", [np, jnp], ids=["numpy", "jax"])
 def test_soft_vmap(batch_shape, chunk_size, xp):

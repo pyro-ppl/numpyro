@@ -468,6 +468,33 @@ ZeroSumNormal
     :show-inheritance:
     :member-order: bysource
 
+Hidden Markov Models
+--------------------
+
+HiddenMarkovModel
+^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.HiddenMarkovModel
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GaussianHMM
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GaussianHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+IndependentHMM
+^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.IndependentHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 Discrete Distributions
 ----------------------
 
@@ -909,7 +936,7 @@ TensorFlow Distributions
 ------------------------
 
 Thin wrappers around TensorFlow Probability (TFP) distributions. For details on the TFP distribution interface,
-see `its Distribution docs <https://www.tensorflow.org/probability/api_docs/python/tfp/substrates/jax/distributions/Distribution>`_.
+see `its Distribution docs <https://www.tensorflow.org/probability/api_docs/python/tfp/distributions/Distribution>`_.
 
 .. automodule:: numpyro.contrib.tfp.distributions
 

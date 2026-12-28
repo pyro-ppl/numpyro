@@ -83,6 +83,17 @@ from numpyro.distributions.util import array_equiv
 from numpyro.util import not_jax_tracer
 
 
+def _array_namespace(*args: object):
+    """
+    Return :mod:`jax.numpy` if any of ``args`` is a JAX array or tracer and
+    :mod:`numpy` otherwise.
+
+    A constraint check has to run in JAX as soon as the value *or* one of the
+    constraint's bounds is traced: NumPy cannot consume a tracer.
+    """
+    return jnp if any(isinstance(arg, jax.Array) for arg in args) else np
+
+
 class Constraint(Generic[NumLikeT]):
     """
     Abstract base class for constraints.
@@ -357,7 +368,7 @@ class _GreaterThan(Constraint[NumLike]):
         self.lower_bound = lower_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound)
         return xp.greater(x, self.lower_bound)
 
     def __repr__(self) -> str:
@@ -382,7 +393,7 @@ class _GreaterThan(Constraint[NumLike]):
 
 class _GreaterThanEq(_GreaterThan):
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound)
         return xp.greater_equal(x, self.lower_bound)
 
     def eq(self, other: object, static: bool = False) -> ArrayLike:
@@ -621,7 +632,7 @@ class _LessThan(Constraint[NumLike]):
         self.upper_bound = upper_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.upper_bound)
         return xp.less(x, self.upper_bound)
 
     def __repr__(self) -> str:
@@ -646,7 +657,7 @@ class _LessThan(Constraint[NumLike]):
 
 class _LessThanEq(_LessThan):
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.upper_bound)
         return xp.less_equal(x, self.upper_bound)
 
     def eq(self, other: object, static: bool = False) -> ArrayLike:
@@ -663,7 +674,7 @@ class _IntegerInterval(Constraint[NumLike]):
         self.upper_bound = upper_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound, self.upper_bound)
         return (
             xp.greater_equal(x, self.lower_bound)
             & xp.less_equal(x, self.upper_bound)
@@ -704,7 +715,7 @@ class _IntegerGreaterThan(Constraint[NumLike]):
         self.lower_bound = lower_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound)
         return (xp.mod(x, 1) == 0) & xp.greater_equal(x, self.lower_bound)
 
     def __repr__(self) -> str:
@@ -755,7 +766,7 @@ class _Interval(Constraint[NumLike]):
         self.upper_bound = upper_bound
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound, self.upper_bound)
         return xp.greater_equal(x, self.lower_bound) & xp.less_equal(
             x, self.upper_bound
         )
@@ -813,7 +824,7 @@ class _UnitInterval(_Interval, _SingletonConstraint[NumLike]):
 
 class _OpenInterval(_Interval):
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.lower_bound, self.upper_bound)
         return xp.greater(x, self.lower_bound) & xp.less(x, self.upper_bound)
 
     def __repr__(self) -> str:
@@ -846,7 +857,7 @@ class _Multinomial(Constraint[NonScalarArray]):
         self.upper_bound = upper_bound
 
     def __call__(self, x: NonScalarArray) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x, self.upper_bound)
         return (x >= 0).all(axis=-1) & xp.equal(x.sum(axis=-1), self.upper_bound)
 
     def feasible_like(self, prototype: NonScalarArray) -> NonScalarArray:

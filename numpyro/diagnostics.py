@@ -144,7 +144,7 @@ def autocovariance(x: NDArray, axis: int = 0, bias: bool = True) -> NDArray:
     """
     # Ref: https://en.wikipedia.org/wiki/Autocorrelation#Efficient_computation
     # Adapted from Stan implementation
-    # https://github.com/stan-dev/math/blob/develop/stan/math/prim/mat/fun/autocorrelation.hpp
+    # https://github.com/stan-dev/math/blob/develop/stan/math/prim/fun/autocorrelation.hpp
     N = x.shape[axis]
     M = _fft_next_fast_len(N)
     M2 = 2 * M
