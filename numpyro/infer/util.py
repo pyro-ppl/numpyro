@@ -25,7 +25,7 @@ from numpyro.distributions import constraints
 from numpyro.distributions.transforms import biject_to
 from numpyro.distributions.util import is_identically_one, sum_rightmost
 from numpyro.handlers import condition, replay, seed, substitute, trace
-from numpyro.infer.initialization import init_to_uniform, init_to_value
+from numpyro.infer.initialization import _value_shape, init_to_uniform, init_to_value
 from numpyro.primitives import Messenger
 from numpyro.util import (
     _validate_model,
@@ -381,6 +381,23 @@ def _init_to_unconstrained_value(site=None, values={}):
         return partial(_init_to_unconstrained_value, values=values)
 
 
+def _check_init_shape(init_strategy):
+    # check each value before the model uses it
+    def substitute_fn(site):
+        value = init_strategy(site)
+        if value is not None and site["type"] == "sample" and not site["is_observed"]:
+            shape = _value_shape(site)
+            # more dims on the left are valid, e.g. a series for a `scan` site
+            if jnp.shape(value)[max(jnp.ndim(value) - len(shape), 0) :] != shape:
+                raise ValueError(
+                    f"Init value for site '{site['name']}' has shape "
+                    f"{jnp.shape(value)}, but the site has shape {shape}."
+                )
+        return value
+
+    return substitute_fn
+
+
 def _normalize_init_strategy(init_strategy):
     """Return a partial of a per-site initialization function.
 
@@ -496,7 +513,9 @@ def find_valid_initial_params(
                     model_ = model.fn
 
             # Wrap model in a `substitute` handler to initialize from `init_loc_fn`.
-            seeded_model = substitute(seed(model_, subkey), substitute_fn=init_strategy)
+            seeded_model = substitute(
+                seed(model_, subkey), substitute_fn=_check_init_shape(init_strategy)
+            )
             model_trace = trace(seeded_model).get_trace(*model_args, **model_kwargs)
             constrained_values, inv_transforms = {}, {}
             for k, v in model_trace.items():
@@ -841,7 +860,7 @@ def initialize_model(
     init_strategy = _normalize_init_strategy(init_strategy)
     substituted_model = substitute(
         seed(model, rng_key if is_prng_key(rng_key) else rng_key[0]),
-        substitute_fn=init_strategy,
+        substitute_fn=_check_init_shape(init_strategy),
     )
     (
         inv_transforms,
@@ -881,11 +900,18 @@ def initialize_model(
         model_kwargs=model_kwargs,
     )
 
-    if (init_strategy.func is init_to_value) and not replay_model:
-        init_values = init_strategy.keywords.get("values", {})
-        unconstrained_values = transform_fn(inv_transforms, init_values, invert=True)
-        init_strategy = _init_to_unconstrained_value(values=unconstrained_values)
     prototype_params = transform_fn(inv_transforms, constrained_values, invert=True)
+    if (init_strategy.func is init_to_value) and not replay_model:
+        values = init_strategy.keywords.get("values", {})
+        init_values = {k: v for k, v in prototype_params.items() if k in values}
+        # `scan` samples the steps after a short series, so each chain needs its own
+        # draw. A scalar is broadcast, never a short series.
+        if all(
+            np.ndim(values[k]) == 0
+            or np.size(values[k]) == np.size(constrained_values[k])
+            for k in init_values
+        ):
+            init_strategy = _init_to_unconstrained_value(values=init_values)
     (init_params, pe, grad), is_valid = find_valid_initial_params(
         rng_key,
         substitute(

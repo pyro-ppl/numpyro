@@ -14,6 +14,7 @@ import jax.numpy as jnp
 
 import numpyro
 from numpyro import handlers
+from numpyro.contrib.control_flow import scan
 import numpyro.distributions as dist
 from numpyro.distributions import constraints
 from numpyro.distributions.transforms import AffineTransform, biject_to
@@ -545,6 +546,125 @@ def test_init_to_mean_has_site_shape(sample_shape):
 
     params = initialize_model(random.key(0), model, init_strategy=init_to_mean)[0]
     assert params.z["x"].shape == fn.shape(sample_shape)
+
+
+def test_init_to_value_has_site_shape():
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+        numpyro.sample("y", dist.Normal(x, 1.0))
+        numpyro.sample("p", dist.Dirichlet(np.ones(3)))
+
+        def step(carry, _):
+            return numpyro.sample("series", dist.Normal(carry, 1.0)), None
+
+        scan(step, jnp.zeros(2), None, length=5)
+
+    values = {"x": 0.0, "p": 1 / 3, "series": jnp.zeros((3, 2))}
+    init_strategy = init_to_value(values=values)
+    rng_keys = random.split(random.key(0))
+    z = initialize_model(rng_keys, model, init_strategy=init_strategy)[0].z
+    shapes = {name: value.shape for name, value in z.items()}
+    assert shapes == {"x": (2, 2), "y": (2, 2), "p": (2, 2), "series": (2, 5, 2)}
+    for value in (z["x"], z["p"], z["series"][:, :3]):
+        assert_allclose(value, 0.0, atol=1e-6)
+    # `scan` samples the steps after a short series, separately for each chain
+    assert (z["series"][0, 3:] != z["series"][1, 3:]).all()
+
+
+@pytest.mark.parametrize(
+    "init_strategy",
+    [
+        init_to_uniform,
+        init_to_value(values={"x": 1.0, "x_repeat": 1.0, "x_batch": 1.0}),
+        init_to_value(
+            values={
+                "x": np.ones(3),
+                "x_repeat": np.ones((2, 3)),
+                "x_batch": np.ones((4, 3)),
+            }
+        ),
+    ],
+    ids=["init_to_uniform", "scalar", "full"],
+)
+def test_init_value_shape_with_array_bounds(init_strategy):
+    def model():
+        # the bounds add elements to the values, but not to `fn.shape()`
+        support = constraints.greater_than(np.zeros(3))
+        numpyro.sample("x", dist.ImproperUniform(support, (), ()))
+        numpyro.sample(
+            "x_repeat", dist.ImproperUniform(support, (), ()), sample_shape=(2,)
+        )
+        numpyro.sample("x_batch", dist.ImproperUniform(support, (4, 1), ()))
+
+    info = initialize_model(random.key(0), model, init_strategy=init_strategy)
+    shapes = {k: info.model_trace[k]["value"].shape for k in info.param_info.z}
+    assert shapes == {"x": (3,), "x_repeat": (2, 3), "x_batch": (4, 3)}
+
+
+def test_init_shape_check_skips_other_sites():
+    def model():
+        w = numpyro.param("w", 1.0)
+        numpyro.sample("x", dist.Normal(w, np.ones(2)), sample_shape=(3,))
+        numpyro.sample("y", dist.Normal(0.0, np.ones(2)))
+        numpyro.sample("obs", dist.Normal(0.0, np.ones(4)), obs=np.zeros(4))
+
+    # only unobserved samples are checked, and `None` leaves "y" unchanged
+    values = {"w": 2.0, "obs": 0.0, "x": np.zeros((3, 2))}
+    z = initialize_model(
+        random.key(0), model, init_strategy=lambda site: values.get(site["name"])
+    )[0].z
+    assert {k: v.shape for k, v in z.items()} == {"x": (3, 2), "y": (2,)}
+
+
+@pytest.mark.parametrize("value", [np.zeros(5), [0.0] * 5], ids=["numpy", "list"])
+def test_init_to_value_full_scan_series(value):
+    def model():
+        def step(carry, _):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5)
+
+    init_strategy = init_to_value(values={"x": value})
+    z = initialize_model(random.key(0), model, init_strategy=init_strategy)[0].z
+    assert_allclose(z["x"], np.zeros(5))
+
+
+def test_init_value_larger_than_plate_of_size_one():
+    def model():
+        with numpyro.plate("N", 1):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initialize_model(
+            random.key(0), model, init_strategy=init_to_value(values={"x": np.zeros(3)})
+        )
+
+
+@pytest.mark.parametrize("initializer", [find_valid_initial_params, initialize_model])
+@pytest.mark.parametrize("in_scan", [False, True])
+@pytest.mark.parametrize(
+    "init_strategy",
+    [
+        init_to_value(values={"x": np.zeros(3)}),
+        lambda site: 0.0,
+        lambda site: np.zeros(1),
+        lambda site: np.zeros((2, 1)),
+    ],
+    ids=["init_to_value", "scalar", "(1,)", "(2, 1)"],
+)
+def test_wrong_init_shape(initializer, in_scan, init_strategy):
+    def model():
+        def step(carry, _):
+            x = numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+            # a wrong shape can fail here first, without the name of the site
+            numpyro.sample("y", dist.Normal(np.ones((5, 2)) @ x, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5) if in_scan else step(None, None)
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initializer(random.key(0), model, init_strategy=init_strategy)
 
 
 @pytest.mark.parametrize(
