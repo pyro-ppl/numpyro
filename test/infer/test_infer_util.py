@@ -559,44 +559,63 @@ def test_init_to_value_has_site_shape():
 
         scan(step, jnp.zeros(2), None, length=5)
 
-    # `scan` samples the steps after a short series
     values = {"x": 0.0, "p": 1 / 3, "series": jnp.zeros((3, 2))}
     init_strategy = init_to_value(values=values)
-    params = initialize_model(random.key(0), model, init_strategy=init_strategy)[0]
-    shapes = {name: value.shape for name, value in params.z.items()}
-    assert shapes == {"x": (2,), "y": (2,), "p": (2,), "series": (5, 2)}
-    for value in (params.z["x"], params.z["p"], params.z["series"][:3]):
+    rng_keys = random.split(random.key(0))
+    z = initialize_model(rng_keys, model, init_strategy=init_strategy)[0].z
+    shapes = {name: value.shape for name, value in z.items()}
+    assert shapes == {"x": (2, 2), "y": (2, 2), "p": (2, 2), "series": (2, 5, 2)}
+    for value in (z["x"], z["p"], z["series"][:, :3]):
         assert_allclose(value, 0.0, atol=1e-6)
+    # `scan` samples the steps after a short series, separately for each chain
+    assert (z["series"][0, 3:] != z["series"][1, 3:]).all()
 
 
-def test_initialize_model_value_shape_differs_from_fn_shape():
-    def model():
-        support = constraints.greater_than(np.zeros(3))
-        numpyro.sample("bounded", dist.ImproperUniform(support, (), ()))
-
-        def step(carry, _):
-            loc, scale_tril = np.zeros((2, 3)), np.eye(2)
-            numpyro.sample("matrix", dist.MatrixNormal(loc, scale_tril, np.eye(3)))
-            return carry, None
-
-        scan(step, None, None, length=1)
-
-    params = initialize_model(random.key(0), model)[0]
-    assert params.z["bounded"].shape == (3,)
-    assert params.z["matrix"].size == 6
-
-
+@pytest.mark.filterwarnings("ignore:Missing a plate statement")
 @pytest.mark.parametrize(
     "init_strategy",
-    [init_to_value(values={"x": np.zeros(3)}), lambda site: 0.0],
-    ids=["init_to_value", "custom"],
+    [
+        init_to_uniform,
+        init_to_value(values={"x": np.ones(3), "x_plate": np.ones((4, 3))}),
+    ],
+    ids=["init_to_uniform", "init_to_value"],
 )
-def test_initialize_model_rejects_wrong_init_shape(init_strategy):
+def test_initialize_model_value_shape_differs_from_fn_shape(init_strategy):
     def model():
-        numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+        # the bounds add elements to the values, but not to `fn.shape()`
+        support = constraints.greater_than(np.zeros(3))
+        numpyro.sample("x", dist.ImproperUniform(support, (), ()))
+        with numpyro.plate("N", 4, dim=-2):
+            numpyro.sample("x_plate", dist.ImproperUniform(support, (), ()))
 
-    with pytest.raises(ValueError, match="site 'x'"):
-        initialize_model(random.key(0), model, init_strategy=init_strategy)
+    z = initialize_model(random.key(0), model, init_strategy=init_strategy)[0].z
+    assert {k: v.shape for k, v in z.items()} == {"x": (3,), "x_plate": (4, 3)}
+
+
+@pytest.mark.parametrize("initializer", [find_valid_initial_params, initialize_model])
+@pytest.mark.parametrize("in_scan", [False, True])
+@pytest.mark.parametrize(
+    "init_strategy",
+    [
+        init_to_value(values={"x": np.zeros(3)}),
+        lambda site: 0.0,
+        lambda site: np.zeros(1),
+        lambda site: np.zeros((2, 1)),
+    ],
+    ids=["init_to_value", "scalar", "(1,)", "(2, 1)"],
+)
+def test_wrong_init_shape(initializer, in_scan, init_strategy):
+    def model():
+        def step(carry, _):
+            x = numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+            # a wrong shape can fail here first, without the name of the site
+            numpyro.sample("y", dist.Normal(np.ones((5, 2)) @ x, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5) if in_scan else step(None, None)
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initializer(random.key(0), model, init_strategy=init_strategy)
 
 
 @pytest.mark.parametrize(

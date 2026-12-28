@@ -381,6 +381,27 @@ def _init_to_unconstrained_value(site=None, values={}):
         return partial(_init_to_unconstrained_value, values=values)
 
 
+def _check_init_shape(init_strategy):
+    # check each value before the model uses it
+    def substitute_fn(site):
+        value = init_strategy(site)
+        if value is not None and site["type"] == "sample" and not site["is_observed"]:
+            shape = site["fn"].shape(site["kwargs"]["sample_shape"])
+            # A valid value can have more dims on the left (a series for a `scan` site)
+            # and more elements in a dim of size 1 (a support with array bounds).
+            dims = jnp.shape(value)[jnp.ndim(value) - len(shape) :]
+            if len(dims) != len(shape) or any(
+                n not in (1, dim) for n, dim in zip(shape, dims)
+            ):
+                raise ValueError(
+                    f"Init value for site '{site['name']}' has shape "
+                    f"{jnp.shape(value)}, but the site has shape {shape}."
+                )
+        return value
+
+    return substitute_fn
+
+
 def _normalize_init_strategy(init_strategy):
     """Return a partial of a per-site initialization function.
 
@@ -496,7 +517,9 @@ def find_valid_initial_params(
                     model_ = model.fn
 
             # Wrap model in a `substitute` handler to initialize from `init_loc_fn`.
-            seeded_model = substitute(seed(model_, subkey), substitute_fn=init_strategy)
+            seeded_model = substitute(
+                seed(model_, subkey), substitute_fn=_check_init_shape(init_strategy)
+            )
             model_trace = trace(seeded_model).get_trace(*model_args, **model_kwargs)
             constrained_values, inv_transforms = {}, {}
             for k, v in model_trace.items():
@@ -841,7 +864,7 @@ def initialize_model(
     init_strategy = _normalize_init_strategy(init_strategy)
     substituted_model = substitute(
         seed(model, rng_key if is_prng_key(rng_key) else rng_key[0]),
-        substitute_fn=init_strategy,
+        substitute_fn=_check_init_shape(init_strategy),
     )
     (
         inv_transforms,
@@ -870,17 +893,6 @@ def initialize_model(
         and not v["is_observed"]
         and not v["fn"].support.is_discrete
     }
-    for name, value in constrained_values.items():
-        site = model_trace[name]
-        if "_scan_current_index" in site["infer"]:
-            continue  # `fn` may report another shape after `scan`
-        shape = site["fn"].shape(site["kwargs"]["sample_shape"])
-        # a support with array bounds can add elements to `shape`
-        if jnp.size(value) < np.prod(shape):
-            raise ValueError(
-                f"Init value for site '{name}' has shape {jnp.shape(value)}, "
-                f"but the site has shape {shape}."
-            )
 
     potential_fn, postprocess_fn = get_potential_fn(
         model,
@@ -892,13 +904,18 @@ def initialize_model(
         model_kwargs=model_kwargs,
     )
 
+    prototype_params = transform_fn(inv_transforms, constrained_values, invert=True)
     if (init_strategy.func is init_to_value) and not replay_model:
         values = init_strategy.keywords.get("values", {})
-        # use the traced values, which have the shapes of the sites
-        init_values = {k: v for k, v in constrained_values.items() if k in values}
-        unconstrained_values = transform_fn(inv_transforms, init_values, invert=True)
-        init_strategy = _init_to_unconstrained_value(values=unconstrained_values)
-    prototype_params = transform_fn(inv_transforms, constrained_values, invert=True)
+        init_values = {k: v for k, v in prototype_params.items() if k in values}
+        # `scan` samples the steps after a short series, so each chain needs its own
+        # draw. A scalar is broadcast, never a short series.
+        if all(
+            jnp.ndim(values[k]) == 0
+            or jnp.size(values[k]) == jnp.size(constrained_values[k])
+            for k in init_values
+        ):
+            init_strategy = _init_to_unconstrained_value(values=init_values)
     (init_params, pe, grad), is_valid = find_valid_initial_params(
         rng_key,
         substitute(

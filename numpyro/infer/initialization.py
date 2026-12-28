@@ -149,7 +149,7 @@ def init_to_value(site=None, values={}):
     """
     Initialize to the value specified in `values`. We defer to
     :func:`init_to_uniform` strategy for sites which do not appear in `values`.
-    A value with fewer dimensions than its site is broadcast to the site's shape.
+    A value is broadcast to the shape of its site if possible.
 
     :param dict values: dictionary of initial values keyed by site name.
     """
@@ -160,16 +160,11 @@ def init_to_value(site=None, values={}):
         if site["name"] in values:
             value = values[site["name"]]
             shape = site["fn"].shape(site["kwargs"]["sample_shape"])
-            # a value with more dims passes through (e.g. a series for a `scan` site)
-            if jnp.ndim(value) <= len(shape):
-                try:
-                    value = jnp.broadcast_to(value, shape)
-                except ValueError as e:
-                    raise ValueError(
-                        f"Init value for site '{site['name']}' with shape "
-                        f"{jnp.shape(value)} cannot be broadcast to the site "
-                        f"shape {shape}."
-                    ) from e
-            return value
+            try:
+                return jnp.broadcast_to(value, shape)
+            except ValueError:
+                # can still be valid, e.g. a series for a `scan` site;
+                # `initialize_model` checks it
+                return value
         else:  # defer to default strategy
             return init_to_uniform(site)
