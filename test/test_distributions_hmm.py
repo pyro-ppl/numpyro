@@ -1,6 +1,7 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
@@ -10,7 +11,15 @@ import jax.numpy as jnp
 
 import numpyro
 import numpyro.distributions as dist
-from numpyro.distributions.hmm import GaussianHMM, HiddenMarkovModel, IndependentHMM
+from numpyro.distributions import transforms
+from numpyro.distributions.hmm import (
+    GammaGaussianHMM,
+    GaussianHMM,
+    GaussianMRF,
+    HiddenMarkovModel,
+    IndependentHMM,
+    LinearHMM,
+)
 from numpyro.ops.gaussian import mvn_to_gaussian
 
 
@@ -1142,17 +1151,17 @@ def test_gaussian_hmm_sequential_derived_models():
     assert jax.tree_util.tree_unflatten(treedef, leaves).sequential
 
 
-def test_gaussian_hmm_sample_requires_key():
+def test_hmm_sample_requires_key():
     hmm = _hmm(random.key(0), 3, 2, 1, homogeneous=True)
     with pytest.raises(ValueError, match="PRNG key"):
         hmm.sample(None)
     with pytest.raises(ValueError, match="PRNG key"):
         IndependentHMM(hmm.expand((2,))).sample(None)
+    with pytest.raises(ValueError, match="PRNG key"):
+        _linear_hmm(random.key(1), 3, 2, 1).sample(None)
 
 
 def test_gaussian_hmm_coerces_integer_matrices_to_float():
-    import numpy as np
-
     n, m = 2, 1
     hmm = GaussianHMM(
         dist.Normal(jnp.zeros(n), 1.0).to_event(1),
@@ -1166,9 +1175,651 @@ def test_gaussian_hmm_coerces_integer_matrices_to_float():
     assert hmm._obs.matrix.dtype == jnp.result_type(float)
 
 
+def test_gamma_gaussian_hmm_coerces_integer_matrices_to_float():
+    # float16 noise makes the coercion observable without x64: an integer
+    # matrix left as is keeps the factors at the noise dtype, measured float16
+    # before the fix, instead of the default float dtype.
+    n, m = 2, 1
+    half = jnp.float16
+    hmm = GammaGaussianHMM(
+        dist.Gamma(4.0, 3.0),
+        dist.Normal(jnp.zeros(n, half), half(1.0)).to_event(1),
+        np.eye(n, dtype=np.int64),
+        dist.Normal(jnp.zeros(n, half), half(1.0)).to_event(1),
+        np.ones((m, n), dtype=np.int32),
+        dist.Normal(jnp.zeros(m, half), half(0.3)).to_event(1),
+        num_steps=3,
+    )
+    assert hmm._trans.precision.dtype == jnp.result_type(float)
+    assert hmm._obs.precision.dtype == jnp.result_type(float)
+
+
+def test_linear_hmm_coerces_integer_matrices_to_float():
+    n, m = 2, 1
+    hmm = LinearHMM(
+        dist.Normal(jnp.zeros(n), 1.0).to_event(1),
+        np.eye(n, dtype=np.int64),
+        dist.Normal(jnp.zeros(n), 1.0).to_event(1),
+        np.ones((m, n), dtype=np.int32),
+        dist.StudentT(5.0, jnp.zeros(m), 0.3).to_event(1),
+        num_steps=3,
+    )
+    assert hmm.transition_matrix.dtype == jnp.result_type(float)
+    assert hmm.observation_matrix.dtype == jnp.result_type(float)
+
+
 def test_gaussian_hmm_reports_non_broadcastable_value_batch():
     hmm = _hmm(random.key(0), 3, 2, 1, batch=(3,), homogeneous=True)
     with pytest.raises(
         ValueError, match="does not broadcast with batch_shape \\(3,\\)"
     ):
         hmm.log_prob(jnp.zeros((2, 3, 1)))
+
+
+def test_gamma_gaussian_hmm_x64_extreme_scales():
+    if jnp.result_type(float) == jnp.float32:
+        pytest.skip("extreme noise scales are tested with x64 only")
+    T = 200
+    A = jnp.array([[1.0, 1.0], [0.0, 1.0]])
+    init = dist.MultivariateNormal(jnp.zeros(2), jnp.eye(2))
+    trans = dist.MultivariateNormal(jnp.zeros(2), 1e-6 * jnp.eye(2))
+    H = jnp.array([[1.0, 0.0]])
+    obs = dist.MultivariateNormal(jnp.zeros(1), jnp.eye(1))
+    x = GaussianHMM(init, A, trans, H, obs, num_steps=T).sample(random.key(0))
+
+    def log_prob_of(transition_matrix):
+        return GammaGaussianHMM(
+            dist.Gamma(4.0, 3.0), init, transition_matrix, trans, H, obs, num_steps=T
+        ).log_prob(x)
+
+    lp, grad = jax.value_and_grad(log_prob_of)(A)
+    assert jnp.isfinite(lp) and jnp.isfinite(grad).all()
+
+
+def _gamma_hmm_components(key, T, n, m, *, batch=(), homogeneous=False):
+    ks = random.split(key, 6)
+    tshape = ((1,) if batch else ()) if homogeneous else (T,)
+    scale_dist = dist.Gamma(jnp.full(batch, 3.0), 2.0)
+    init = dist.MultivariateNormal(
+        random.normal(ks[2], batch + (n,)), covariance_matrix=_spd(ks[3], n)
+    )
+    trans = dist.MultivariateNormal(
+        jnp.zeros(batch + tshape + (n,)), covariance_matrix=_spd(ks[4], n, 0.5)
+    )
+    obs = dist.MultivariateNormal(
+        jnp.zeros(batch + tshape + (m,)), covariance_matrix=_spd(ks[5], m, 0.3)
+    )
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], batch + tshape + (n, n))
+    H = random.normal(ks[1], batch + tshape + (m, n))
+    return scale_dist, init, A, trans, H, obs
+
+
+@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("homogeneous", [False, True])
+def test_gamma_gaussian_hmm_shapes(batch, homogeneous):
+    T, n, m = 5, 2, 2
+    scale_dist, init, A, trans, H, obs = _gamma_hmm_components(
+        random.key(0), T, n, m, batch=batch, homogeneous=homogeneous
+    )
+    tshape = ((1,) if batch else ()) if homogeneous else (T,)
+    hmm = GammaGaussianHMM(
+        scale_dist, init, A, trans, H, obs, num_steps=T if homogeneous else None
+    )
+    assert hmm.batch_shape == batch and hmm.event_shape == (T, m)
+    assert not hmm.has_rsample
+    x = random.normal(random.key(1), (4,) + batch + (T, m))
+    assert hmm.log_prob(x).shape == (4,) + batch
+    gamma, mvn = hmm.filter(x)
+    assert gamma.batch_shape == (4,) + batch
+    assert mvn.batch_shape == (4,) + batch and mvn.event_shape == (n,)
+    assert hmm.expand((2,) + batch).log_prob(x[0]).shape == (2,) + batch
+    with pytest.raises(TypeError):
+        GammaGaussianHMM(
+            scale_dist,
+            init,
+            A,
+            dist.StudentT(3.0, jnp.zeros(batch + tshape + (n,)), 1.0).to_event(1),
+            H,
+            obs,
+            num_steps=T,
+        )
+
+
+@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("homogeneous", [False, True])
+def test_gamma_gaussian_hmm_expand_matches_broadcast_log_prob(batch, homogeneous):
+    T, n, m = 4, 2, 1
+    components = _gamma_hmm_components(
+        random.key(5), T, n, m, batch=batch, homogeneous=homogeneous
+    )
+    hmm = GammaGaussianHMM(*components, num_steps=T if homogeneous else None)
+    expanded = hmm.expand((2,) + batch)
+    assert expanded.batch_shape == (2,) + batch
+    x = random.normal(random.key(1), (2,) + batch + (T, m))
+    assert_allclose(expanded.log_prob(x), hmm.log_prob(x), rtol=1e-5)
+    assert_allclose(
+        expanded.log_prob(x[0]),
+        jnp.broadcast_to(hmm.log_prob(x[0]), (2,) + batch),
+        rtol=1e-5,
+    )
+
+
+def test_independent_hmm_gamma_gaussian_hmm_log_prob_matches_base():
+    T, n, m, B = 4, 2, 3, 2
+    scale_dist, init, A, trans, H, obs = _gamma_hmm_components(
+        random.key(1), T, n, 1, batch=(B, m)
+    )
+    base = GammaGaussianHMM(scale_dist, init, A, trans, H, obs)
+    hmm = IndependentHMM(base)
+    assert hmm.batch_shape == (B,) and hmm.event_shape == (T, m)
+    assert not hmm.has_rsample
+    x = random.normal(random.key(3), (5, B, T, m))
+    actual = hmm.log_prob(x)
+    assert actual.shape == (5, B)
+    expected = base.log_prob(jnp.swapaxes(x, -1, -2)[..., None]).sum(-1)
+    assert_allclose(actual, expected, rtol=1e-6)
+    assert hmm.expand((4, B)).log_prob(x[0]).shape == (4, B)
+
+
+def test_gamma_gaussian_hmm_diag_matches_full_covariance():
+    T, n, m = 6, 2, 2
+    ks = random.split(random.key(21), 6)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
+    H = random.normal(ks[1], (T, m, n))
+    init_loc = random.normal(ks[2], (n,))
+    init_scale = 0.5 + random.uniform(ks[3], (n,))
+    trans_scale = 0.3 + random.uniform(ks[4], (T, n))
+    obs_scale = 0.2 + random.uniform(ks[5], (T, m))
+    scale_dist = dist.Gamma(4.0, 3.0)
+    diag = GammaGaussianHMM(
+        scale_dist,
+        dist.Normal(init_loc, init_scale).to_event(1),
+        A,
+        dist.Normal(jnp.zeros((T, n)), trans_scale).to_event(1),
+        H,
+        dist.Normal(jnp.zeros((T, m)), obs_scale).to_event(1),
+    )
+    full = GammaGaussianHMM(
+        scale_dist,
+        dist.MultivariateNormal(init_loc, covariance_matrix=jnp.diag(init_scale**2)),
+        A,
+        dist.MultivariateNormal(
+            jnp.zeros((T, n)),
+            covariance_matrix=jnp.eye(n) * (trans_scale**2)[..., None, :],
+        ),
+        H,
+        dist.MultivariateNormal(
+            jnp.zeros((T, m)),
+            covariance_matrix=jnp.eye(m) * (obs_scale**2)[..., None, :],
+        ),
+    )
+    x = random.normal(random.key(22), (3, T, m))
+    assert_allclose(diag.log_prob(x), full.log_prob(x), rtol=1e-4, atol=1e-4)
+    gamma_diag, mvn_diag = diag.filter(x)
+    gamma_full, mvn_full = full.filter(x)
+    assert_allclose(gamma_diag.rate, gamma_full.rate, rtol=1e-4)
+    assert_allclose(mvn_diag.mean, mvn_full.mean, rtol=1e-3, atol=1e-3)
+    assert_allclose(
+        mvn_diag.covariance_matrix, mvn_full.covariance_matrix, rtol=1e-3, atol=1e-3
+    )
+
+
+@pytest.mark.parametrize("T,n,m", [(1, 1, 1), (2, 2, 1), (5, 2, 2)])
+def test_gamma_gaussian_hmm_log_prob_matches_student_t(T, n, m):
+    ks = random.split(random.key(T), 6)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
+    H = random.normal(ks[1], (T, m, n))
+    init = dist.MultivariateNormal(
+        random.normal(ks[2], (n,)), covariance_matrix=_spd(ks[3], n)
+    )
+    trans = dist.MultivariateNormal(
+        0.3 * random.normal(ks[4], (T, n)), covariance_matrix=_spd(ks[5], n, 0.5)
+    )
+    obs = dist.MultivariateNormal(
+        0.3 * random.normal(ks[0], (T, m)), covariance_matrix=_spd(ks[1], m, 0.3)
+    )
+    concentration, rate = 4.0, 3.0
+    hmm = GammaGaussianHMM(
+        dist.Gamma(concentration, rate), init, A, trans, H, obs, num_steps=T
+    )
+    x = random.normal(random.key(1), (T, m))
+    mean, cov = dense_reference(init, A, trans, H, obs, T)
+    nz = (T + 1) * n
+    cov_x = cov[nz:, nz:] * rate / concentration
+    expected = dist.MultivariateStudentT(
+        2 * concentration, mean[nz:], jnp.linalg.cholesky(cov_x)
+    ).log_prob(x.ravel())
+    assert_allclose(hmm.log_prob(x), expected, rtol=1e-4, atol=1e-4)
+
+
+def test_gamma_gaussian_hmm_expanded_gamma_prior_matches_student_t():
+    T, n, m, B = 3, 2, 1, 4
+    ks = random.split(random.key(7), 6)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
+    H = random.normal(ks[1], (T, m, n))
+    init = dist.MultivariateNormal(
+        random.normal(ks[2], (n,)), covariance_matrix=_spd(ks[3], n)
+    )
+    trans = dist.MultivariateNormal(
+        0.3 * random.normal(ks[4], (T, n)), covariance_matrix=_spd(ks[5], n, 0.5)
+    )
+    obs = dist.MultivariateNormal(
+        0.3 * random.normal(ks[0], (T, m)), covariance_matrix=_spd(ks[1], m, 0.3)
+    )
+    concentration, rate = 4.0, 3.0
+    scale_dist = dist.Gamma(concentration, rate).expand((B,))
+    assert isinstance(scale_dist, dist.ExpandedDistribution)
+    hmm = GammaGaussianHMM(
+        scale_dist,
+        init.expand((B,)),
+        A,
+        trans.expand((B, T)),
+        H,
+        obs.expand((B, T)),
+        num_steps=T,
+    )
+    assert hmm.batch_shape == (B,)
+    x = random.normal(random.key(1), (B, T, m))
+    mean, cov = dense_reference(init, A, trans, H, obs, T)
+    nz = (T + 1) * n
+    student = dist.MultivariateStudentT(
+        2 * concentration,
+        mean[nz:],
+        jnp.linalg.cholesky(cov[nz:, nz:] * rate / concentration),
+    )
+    expected = jnp.stack([student.log_prob(x[b].ravel()) for b in range(B)])
+    assert_allclose(hmm.log_prob(x), expected, rtol=1e-4, atol=1e-4)
+    with pytest.raises(TypeError, match="Gamma"):
+        GammaGaussianHMM(
+            dist.LogNormal(0.0, 1.0).expand((B,)), init, A, trans, H, obs, num_steps=T
+        )
+
+
+def test_gamma_gaussian_hmm_filter_matches_closed_form():
+    T, n, m = 4, 2, 2
+    ks = random.split(random.key(T), 6)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
+    H = random.normal(ks[1], (T, m, n))
+    init = dist.MultivariateNormal(
+        random.normal(ks[2], (n,)), covariance_matrix=_spd(ks[3], n)
+    )
+    trans_base = dist.MultivariateNormal(
+        0.3 * random.normal(ks[4], (n,)), covariance_matrix=_spd(ks[5], n, 0.5)
+    )
+    trans = trans_base.expand((T,))
+    obs = dist.MultivariateNormal(
+        0.3 * random.normal(ks[0], (T, m)), covariance_matrix=_spd(ks[1], m, 0.3)
+    )
+    concentration, rate = 4.0, 3.0
+    hmm = GammaGaussianHMM(
+        dist.Gamma(concentration, rate), init, A, trans, H, obs, num_steps=T
+    )
+    x = random.normal(random.key(1), (T, m))
+    gamma, mvn = hmm.filter(x)
+
+    mean, cov = dense_reference(init, A, trans_base, H, obs, T)
+    nz = (T + 1) * n
+    cov_x = cov[nz:, nz:]
+    d = x.ravel() - mean[nz:]
+    assert_allclose(gamma.concentration, concentration + T * m / 2, rtol=1e-4)
+    assert_allclose(gamma.rate, rate + 0.5 * d @ jnp.linalg.solve(cov_x, d), rtol=1e-4)
+
+    reference = GaussianHMM(init, A, trans, H, obs, num_steps=T).filter(x)
+    assert_allclose(mvn.mean, reference.mean, rtol=1e-3, atol=1e-3)
+    assert_allclose(
+        mvn.covariance_matrix, reference.covariance_matrix, rtol=1e-3, atol=1e-3
+    )
+
+
+def _linear_hmm(key, T, n, m, *, batch=(), obs_kind="student"):
+    ks = random.split(key, 4)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], batch + (T, n, n))
+    H = random.normal(ks[1], batch + (T, m, n))
+    init = dist.StudentT(4.0, jnp.zeros(batch + (n,)), 1.0).to_event(1)
+    trans = dist.StudentT(5.0, jnp.zeros(batch + (T, n)), 0.5).to_event(1)
+    if obs_kind == "student":
+        obs = dist.StudentT(6.0, jnp.zeros(batch + (T, m)), 0.3).to_event(1)
+    elif obs_kind == "lognormal":
+        obs = dist.LogNormal(jnp.zeros(batch + (T, m)), 0.3).to_event(1)
+    else:
+        obs = dist.LogNormal(0.0, 0.3).expand(batch + (T, m)).to_event(1)
+    return LinearHMM(init, A, trans, H, obs)
+
+
+@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("obs_kind", ["student", "lognormal", "expanded_lognormal"])
+def test_linear_hmm_shapes(batch, obs_kind):
+    T, n, m = 5, 2, 3
+    hmm = _linear_hmm(random.key(0), T, n, m, batch=batch, obs_kind=obs_kind)
+    assert hmm.batch_shape == batch and hmm.event_shape == (T, m)
+    assert hmm.has_rsample
+    x = hmm.sample(random.key(1), (4,))
+    assert x.shape == (4,) + batch + (T, m)
+    assert jnp.all(hmm.support(x))
+    if obs_kind != "student":
+        assert len(hmm.transforms) == 1 and jnp.all(x > 0)
+    assert hmm.expand((2,) + batch).sample(random.key(2)).shape == (2,) + batch + (
+        T,
+        m,
+    )
+    assert jax.jit(lambda h, k: h.sample(k))(hmm, random.key(3)).shape == batch + (
+        T,
+        m,
+    )
+    with pytest.raises(NotImplementedError):
+        hmm.log_prob(x)
+
+
+def test_linear_hmm_with_normal_components_matches_gaussian_hmm_moments():
+    T, n, m = 4, 2, 1
+    A = jnp.broadcast_to(0.7 * jnp.eye(n), (T, n, n))
+    H = jnp.broadcast_to(jnp.ones((m, n)), (T, m, n))
+    init = dist.Normal(jnp.zeros(n), 1.0).to_event(1)
+    trans = dist.Normal(jnp.zeros((T, n)), 0.5).to_event(1)
+    obs = dist.Normal(jnp.zeros((T, m)), 0.3).to_event(1)
+    linear = LinearHMM(init, A, trans, H, obs)
+    gaussian = GaussianHMM(init, A, trans, H, obs)
+    N = 20000
+    a = linear.sample(random.key(0), (N,))
+    b = gaussian.sample(random.key(1), (N,))
+    assert_allclose(a.mean(0), b.mean(0), atol=0.05)
+    assert_allclose(a.var(0), b.var(0), rtol=0.1)
+
+
+def test_linear_hmm_single_step_marginal_matches_student_t():
+    # With T = 1 and A = 0 the observation is H eps_1 + nu_1; with H = 1 and
+    # negligible observation noise it follows the transition noise exactly.
+    df, loc, scale = 3.0, 0.4, 0.7
+    hmm = LinearHMM(
+        dist.Normal(jnp.zeros(1), 1.0).to_event(1),
+        jnp.zeros((1, 1, 1)),
+        dist.StudentT(df, jnp.full((1, 1), loc), scale).to_event(1),
+        jnp.ones((1, 1, 1)),
+        dist.Normal(jnp.zeros((1, 1)), 1e-6).to_event(1),
+        num_steps=1,
+    )
+    assert hmm.event_shape == (1, 1)
+    x = hmm.sample(random.key(2), (50000,))
+    q = jnp.array([0.1, 0.25, 0.5, 0.75, 0.9])
+    assert_allclose(
+        jnp.quantile(x[:, 0, 0], q), dist.StudentT(df, loc, scale).icdf(q), atol=0.03
+    )
+
+
+def test_linear_hmm_mvn_noise_with_lognormal_observation():
+    T, n, m = 5, 2, 2
+    ks = random.split(random.key(0), 6)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
+    H = random.normal(ks[1], (T, m, n))
+    init = dist.MultivariateNormal(
+        random.normal(ks[2], (n,)), covariance_matrix=_spd(ks[3], n)
+    )
+    trans = dist.MultivariateNormal(
+        jnp.zeros((T, n)), covariance_matrix=_spd(ks[4], n, 0.5)
+    )
+    obs = dist.TransformedDistribution(
+        dist.MultivariateNormal(
+            jnp.zeros((T, m)), covariance_matrix=_spd(ks[5], m, 0.3)
+        ),
+        transforms.ExpTransform(),
+    )
+    hmm = LinearHMM(init, A, trans, H, obs)
+    assert hmm.batch_shape == () and hmm.event_shape == (T, m)
+    assert isinstance(hmm.observation_dist, dist.MultivariateNormal)
+    assert len(hmm.transforms) == 1
+    assert isinstance(hmm.transforms[0], transforms.ExpTransform)
+    x = hmm.sample(random.key(1), (4,))
+    assert x.shape == (4, T, m) and jnp.all(x > 0)
+    assert hmm.support.event_dim == 2
+    assert jnp.all(hmm.support(x)) and not jnp.any(hmm.support(-x))
+    assert hmm.expand((3,)).sample(random.key(2)).shape == (3, T, m)
+
+
+def test_linear_hmm_homogeneous_keeps_time_axis():
+    T, n, m = 6, 2, 3
+    ks = random.split(random.key(0), 2)
+    A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (n, n))
+    H = random.normal(ks[1], (m, n))
+    init = dist.StudentT(4.0, jnp.zeros(n), 1.0).to_event(1)
+    trans = dist.StudentT(5.0, jnp.zeros(n), 0.5).to_event(1)
+    obs = dist.StudentT(6.0, jnp.zeros(m), 0.3).to_event(1)
+    hmm = LinearHMM(init, A, trans, H, obs, num_steps=T)
+    assert hmm.batch_shape == () and hmm.event_shape == (T, m)
+    assert hmm.sample(random.key(1), (2,)).shape == (2, T, m)
+    expanded = hmm.expand((5,))
+    assert expanded.transition_dist.batch_shape == (5, 1)
+    assert expanded.transition_matrix.shape == (5, 1, n, n)
+    assert expanded.sample(random.key(2)).shape == (5, T, m)
+
+
+def test_linear_hmm_vmap_reports_mapped_batch():
+    T, n, m = 5, 2, 1
+    A = jnp.broadcast_to(0.8 * jnp.eye(n), (T, n, n))
+    H = jnp.ones((T, m, n))
+
+    def make(scale):
+        return LinearHMM(
+            dist.Normal(jnp.zeros(n), scale).to_event(1),
+            A,
+            dist.StudentT(4.0, jnp.zeros((T, n)), scale).to_event(1),
+            H,
+            dist.Normal(jnp.zeros((T, m)), 0.3).to_event(1),
+        )
+
+    hmm = jax.vmap(make)(jnp.array([0.5, 1.0]))
+    assert hmm.batch_shape == (2,) and hmm.event_shape == (T, m)
+    assert hmm.sample(random.key(0)).shape == (2, T, m)
+    assert hmm.sample(random.key(0), (3,)).shape == (3, 2, T, m)
+    # a vmap-built instance must draw independent initial states per batch element
+    x = hmm.sample(random.key(1), (2000,))
+    assert x.shape == (2000, 2, T, m)
+    z = x[..., 0, :]
+    assert abs(jnp.corrcoef(z[:, 0, 0], z[:, 1, 0])[0, 1]) < 0.1
+
+
+def test_linear_hmm_rejects_shape_changing_observation_transform():
+    T, n, m = 5, 2, 2
+    init = dist.Normal(jnp.zeros(n), 1.0).to_event(1)
+    trans = dist.Normal(jnp.zeros((T, n)), 0.5).to_event(1)
+    obs = dist.TransformedDistribution(
+        dist.Normal(jnp.zeros((T, m - 1)), 0.3).to_event(1),
+        transforms.StickBreakingTransform(),
+    )
+    assert obs.event_shape == (m,)
+    with pytest.raises(ValueError, match="StickBreakingTransform"):
+        LinearHMM(init, jnp.eye(n), trans, jnp.ones((m, n)), obs)
+
+
+def _mrf(key, T, n, m, *, batch=()):
+    ks = random.split(key, 6)
+    init = dist.MultivariateNormal(
+        random.normal(ks[0], batch + (n,)), covariance_matrix=_spd(ks[1], n)
+    )
+    trans = dist.MultivariateNormal(
+        random.normal(ks[2], batch + (T, 2 * n)), covariance_matrix=_spd(ks[3], 2 * n)
+    )
+    obs = dist.MultivariateNormal(
+        random.normal(ks[4], batch + (T, n + m)), covariance_matrix=_spd(ks[5], n + m)
+    )
+    return GaussianMRF(init, trans, obs, num_steps=T), (init, trans, obs)
+
+
+@pytest.mark.parametrize("batch", [(), (3,)])
+def test_gaussian_mrf_shapes(batch):
+    T, n, m = 4, 2, 1
+    mrf, _ = _mrf(random.key(0), T, n, m, batch=batch)
+    assert mrf.batch_shape == batch and mrf.event_shape == (T, m)
+    assert not mrf.has_rsample
+    x = random.normal(random.key(1), (5,) + batch + (T, m))
+    assert mrf.log_prob(x).shape == (5,) + batch
+    assert mrf.expand((2,) + batch).log_prob(x[0]).shape == (2,) + batch
+    homogeneous = (
+        dist.MultivariateNormal(jnp.zeros(n), jnp.eye(n)),
+        dist.MultivariateNormal(jnp.zeros(2 * n), jnp.eye(2 * n)),
+        dist.MultivariateNormal(jnp.zeros(n + m), jnp.eye(n + m)),
+    )
+    with pytest.raises(ValueError, match="num_steps"):
+        GaussianMRF(*homogeneous)
+    assert GaussianMRF(*homogeneous, num_steps=T).log_prob(x[0]).shape == batch
+
+
+def test_gaussian_mrf_rejects_scalar_event_initial_dist():
+    n, m = 2, 1
+    with pytest.raises(ValueError, match=r"initial_dist must have event_shape"):
+        GaussianMRF(
+            dist.Normal(0.0, 1.0),
+            dist.MultivariateNormal(jnp.zeros(2 * n), jnp.eye(2 * n)),
+            dist.MultivariateNormal(jnp.zeros(n + m), jnp.eye(n + m)),
+            num_steps=3,
+        )
+
+
+# The oracle builds the dense joint precision of (z_{0:T}, x_{1:T}) from the
+# component precisions, inverts it and reads off the marginal of x, so it shares
+# no code with the information-form reduction under test. Measured float32 gap:
+# 4.8e-7, 9.5e-7 and 9.5e-6 nats for the three cases (relative 6.5e-7 or less).
+@pytest.mark.parametrize("T,n,m", [(1, 1, 1), (2, 2, 1), (5, 2, 2)])
+def test_gaussian_mrf_log_prob_matches_dense_joint(T, n, m):
+    mrf, (init, trans, obs) = _mrf(random.key(T), T, n, m)
+    x = random.normal(random.key(1), (T, m))
+    nz = (T + 1) * n
+    total = nz + T * m
+    precision = jnp.zeros((total, total))
+    info = jnp.zeros(total)
+
+    def add(precision, info, idx, mu, P):
+        idx = jnp.array(idx)
+        return precision.at[jnp.ix_(idx, idx)].add(P), info.at[idx].add(P @ mu)
+
+    precision, info = add(
+        precision, info, list(range(n)), init.mean, init.precision_matrix
+    )
+    for t in range(T):
+        precision, info = add(
+            precision,
+            info,
+            list(range(t * n, (t + 2) * n)),
+            trans.mean[t],
+            trans.precision_matrix[t],
+        )
+        idx = list(range((t + 1) * n, (t + 2) * n)) + list(
+            range(nz + t * m, nz + (t + 1) * m)
+        )
+        precision, info = add(
+            precision, info, idx, obs.mean[t], obs.precision_matrix[t]
+        )
+    cov = jnp.linalg.inv(precision)
+    mean = cov @ info
+    expected = dist.MultivariateNormal(
+        mean[nz:], covariance_matrix=cov[nz:, nz:]
+    ).log_prob(x.ravel())
+    assert_allclose(mrf.log_prob(x), expected, rtol=1e-4, atol=1e-4)
+
+
+def test_gaussian_mrf_log_prob_batched_values_match_loop():
+    T, n, m = 4, 2, 1
+    mrf, _ = _mrf(random.key(0), T, n, m, batch=(3,))
+    x = random.normal(random.key(1), (5, 3, T, m))
+    expected = jnp.stack([mrf.log_prob(x[i]) for i in range(5)])
+    assert_allclose(mrf.log_prob(x), expected, rtol=1e-4, atol=1e-4)
+
+
+def test_gaussian_mrf_block_diagonal_reduces_to_independent_observations():
+    T, n, m = 4, 2, 2
+    ks = random.split(random.key(0), 6)
+    init = dist.MultivariateNormal(
+        random.normal(ks[0], (n,)), covariance_matrix=_spd(ks[1], n)
+    )
+    trans = dist.MultivariateNormal(
+        random.normal(ks[2], (T, 2 * n)), covariance_matrix=_spd(ks[3], 2 * n)
+    )
+    cov_obs = (
+        jnp.zeros((T, n + m, n + m))
+        .at[:, :n, :n]
+        .set(_spd(ks[4], n))
+        .at[:, n:, n:]
+        .set(_spd(ks[5], m))
+    )
+    obs_loc = random.normal(random.fold_in(ks[5], 1), (T, n + m))
+    obs = dist.MultivariateNormal(obs_loc, covariance_matrix=cov_obs)
+    mrf = GaussianMRF(init, trans, obs)
+    x = random.normal(random.key(1), (T, m))
+    expected = (
+        dist.MultivariateNormal(obs_loc[:, n:], covariance_matrix=cov_obs[:, n:, n:])
+        .log_prob(x)
+        .sum()
+    )
+    assert_allclose(mrf.log_prob(x), expected, rtol=1e-4, atol=1e-4)
+
+
+def test_linear_hmm_error_messages():
+    n, m = 2, 1
+    init = dist.Normal(jnp.zeros(n), 1.0).to_event(1)
+    obs = dist.Normal(jnp.zeros(m), 1.0).to_event(1)
+    H = jnp.ones((m, n))
+    with pytest.raises(TypeError, match="event_dim == 1"):
+        dist.LinearHMM(init, jnp.eye(n), dist.Normal(0.0, 1.0), H, obs, num_steps=2)
+    with pytest.raises(TypeError, match="reparameterized"):
+        dist.LinearHMM(
+            init, jnp.eye(n), dist.Poisson(jnp.ones(n)).to_event(1), H, obs, num_steps=2
+        )
+    assert (
+        dist.LinearHMM(init, jnp.eye(n), init, H, obs, num_steps=2).has_rsample is True
+    )
+    with pytest.raises(TypeError, match="ExpandedDistribution\\(Normal\\)"):
+        dist.GammaGaussianHMM(
+            dist.Normal(1.0, 1.0).expand((2,)),
+            init,
+            jnp.eye(n),
+            init,
+            H,
+            obs,
+            num_steps=2,
+        )
+
+
+# Measured float32 gaps: jit differs from eager by at most 1.1e-7 relative
+# (GammaGaussianHMM; the MRF path is bit-identical), vmap and the pytree round
+# trip are bit-identical on both.
+@pytest.mark.parametrize("kind", ["gamma", "mrf"])
+def test_gamma_gaussian_hmm_and_mrf_jit_vmap_pytree(kind):
+    T, n, m = 3, 2, 1
+    if kind == "gamma":
+        init, A, trans, H, obs = _layout_params(
+            random.key(0), n, m, (), (T,), (T,), (T,), (T,)
+        )
+
+        def make(conc):
+            return dist.GammaGaussianHMM(dist.Gamma(conc, 2.0), init, A, trans, H, obs)
+
+        d = make(3.0)
+    else:
+        d, (init, trans, obs) = _mrf(random.key(0), T, n, m)
+
+        def make(scale):
+            return dist.GaussianMRF(
+                init,
+                dist.MultivariateNormal(
+                    trans.mean, covariance_matrix=scale * trans.covariance_matrix
+                ),
+                obs,
+                num_steps=T,
+            )
+
+    x = random.normal(random.key(1), (2, T, m))
+    assert_allclose(jax.jit(d.log_prob)(x), d.log_prob(x), rtol=1e-5)
+    assert_allclose(jax.vmap(d.log_prob)(x), d.log_prob(x), rtol=1e-5)
+    leaves, treedef = jax.tree_util.tree_flatten(d)
+    rebuilt = jax.tree_util.tree_unflatten(treedef, leaves)
+    assert type(rebuilt) is type(d) and rebuilt.event_shape == (T, m)
+    assert_allclose(rebuilt.log_prob(x), d.log_prob(x), rtol=1e-6)
+    mapped = jax.vmap(make)(jnp.array([2.0, 4.0]))
+    assert mapped.batch_shape == (2,)
+    assert mapped.log_prob(x[0]).shape == (2,)
+    # The vmapped constructor must agree with building each member separately:
+    # measured max abs difference 0.0 (bit-identical) for both kinds.
+    assert_allclose(
+        mapped.log_prob(x[0]),
+        jnp.stack([make(2.0).log_prob(x[0]), make(4.0).log_prob(x[0])]),
+        rtol=1e-6,
+    )
