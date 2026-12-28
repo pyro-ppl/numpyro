@@ -63,6 +63,7 @@ __all__ = [
     "AffineNormal",
     "Gaussian",
     "gaussian_tensordot",
+    "is_gaussian_noise",
     "loc_and_scale_tril",
     "matrix_and_gaussian_to_gaussian",
     "matrix_and_mvn_to_gaussian",
@@ -510,7 +511,11 @@ class Gaussian(_Factor):
 
 
 def _diag_normal_params(d: Distribution) -> Optional[tuple[Array, Array]]:
-    """Return ``(loc, scale)`` of an ``Independent(Normal, 1)``, else ``None``."""
+    """
+    Return ``(loc, scale)`` of an ``Independent(Normal, 1)``, possibly wrapped
+    in ``ExpandedDistribution``, broadcast to its full shape; ``None`` for any
+    other distribution.
+    """
     shape = d.batch_shape + d.event_shape
     if isinstance(d, ExpandedDistribution):
         d = d.base_dist
@@ -521,6 +526,22 @@ def _diag_normal_params(d: Distribution) -> Optional[tuple[Array, Array]]:
     if not isinstance(base, Normal):
         return None
     return jnp.broadcast_to(base.loc, shape), jnp.broadcast_to(base.scale, shape)
+
+
+def is_gaussian_noise(d: Distribution) -> bool:
+    """
+    Whether :func:`mvn_to_gaussian` and :func:`matrix_and_mvn_to_gaussian`
+    accept ``d``.
+
+    :param Distribution d: candidate noise distribution.
+    :return: ``True`` for a ``MultivariateNormal`` or ``Independent(Normal, 1)``,
+        either possibly wrapped in ``ExpandedDistribution``.
+    :rtype: bool
+    """
+    if _diag_normal_params(d) is not None:
+        return True
+    base = d.base_dist if isinstance(d, ExpandedDistribution) else d
+    return isinstance(base, MultivariateNormal)
 
 
 def _type_name(d: Distribution) -> str:
