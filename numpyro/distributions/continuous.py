@@ -704,7 +704,9 @@ class Dirichlet(Distribution):
 
         where :math:`\alpha_0 = \sum_{j=1}^K\alpha_j`,
         """
-        return self.concentration / jnp.sum(self.concentration, axis=-1, keepdims=True)
+        return jnp.divide(
+            self.concentration, jnp.sum(self.concentration, axis=-1, keepdims=True)
+        )
 
     @property
     def variance(self) -> Array:

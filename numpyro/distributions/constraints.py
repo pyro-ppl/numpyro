@@ -173,8 +173,8 @@ class Constraint(Generic[NumLikeT]):
         other_lower, other_upper = other_bounds
         try:
             return not bool(
-                np.any(np.less(lower, other_lower))
-                or np.any(np.greater(upper, other_upper))
+                np.any(np.less(np.asarray(lower), np.asarray(other_lower)))
+                or np.any(np.greater(np.asarray(upper), np.asarray(other_upper)))
             )
         except ValueError:  # bounds with incompatible shapes
             return None
@@ -225,7 +225,7 @@ class _Boolean(_SingletonConstraint[NumLike]):
     is_discrete = True
 
     def __call__(self, x: NumLike) -> ArrayLike:
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x)
         return xp.equal(x, 0) | xp.equal(x, 1)
 
     def feasible_like(self, prototype: NumLike) -> NumLike:
@@ -969,7 +969,7 @@ class _PositiveOrderedVector(_SingletonConstraint[NonScalarArray]):
 class _Complex(_SingletonConstraint[NumLike]):
     def __call__(self, x: NumLike) -> ArrayLike:
         # XXX: consider to relax this condition to [-inf, inf] interval
-        xp = jnp if isinstance(x, jax.Array) else np
+        xp = _array_namespace(x)
         return (
             xp.equal(x, x)
             & xp.not_equal(x, float("inf"))
