@@ -304,6 +304,18 @@ def test_barker_current_potential():
     assert_allclose(jax.grad(shifted)(point)["x"], -8.0)
 
 
+def test_barker_nan_proposal_is_rejected():
+    # The potential is finite at the init point and NaN everywhere else, so the
+    # acceptance probability of any proposal is NaN. It must count as a
+    # rejection; otherwise the NaN reaches the step size adaptation.
+    kernel = BarkerMH(potential_fn=lambda z: jnp.where(z == 0.0, 0.0, jnp.nan))
+    state = kernel.init(random.key(0), 10, jnp.array(0.0), None, None)
+    state = kernel.sample(state, (), {})
+    assert state.accept_prob == 0.0
+    assert state.z == 0.0
+    assert jnp.isfinite(state.adapt_state.step_size)
+
+
 @pytest.mark.parametrize("kernel_cls", [HMC, NUTS, SA, BarkerMH, AIES, ESS])
 def test_beta_bernoulli_x64(kernel_cls):
     if kernel_cls is SA and "CI" in os.environ and "JAX_ENABLE_X64" in os.environ:
@@ -1058,7 +1070,7 @@ def test_get_proposal_loc_and_scale(dense_mass):
     expected_loc = jnp.stack(expected_loc)
     expected_scale = jnp.stack(expected_scale)
     assert_allclose(actual_loc, expected_loc, rtol=1e-4)
-    assert_allclose(actual_scale, expected_scale, atol=1e-6, rtol=0.3)
+    assert_allclose(actual_scale, expected_scale, atol=1e-5, rtol=1e-4)
 
 
 @pytest.mark.parametrize("shape", [(4,), (3, 2)])
@@ -1108,6 +1120,51 @@ def test_SA_chain_gradient_free(num_chains):
 
     mcmc = MCMC(SA(model), num_warmup=10, num_samples=10, num_chains=num_chains)
     mcmc.run(random.key(0))
+
+
+def test_non_integer_mcmc_arguments():
+    def model():
+        numpyro.sample("x", dist.Normal())
+
+    with pytest.raises(TypeError):
+        MCMC(NUTS(model), num_warmup=5, num_samples=10.0)
+
+
+@pytest.mark.parametrize("event_shape", [(), (2,)])
+def test_SA_vectorized_chains(event_shape):
+    def model(mean):
+        numpyro.sample("x", dist.Normal(mean, 1.0).expand(event_shape))
+
+    def make(kernel, num_warmup):
+        return MCMC(
+            kernel,
+            num_warmup=num_warmup,
+            num_samples=10,
+            num_chains=2,
+            chain_method="vectorized",
+            progress_bar=False,
+        )
+
+    def run(mcmc, rng_key, mean, **kwargs):
+        mcmc.run(rng_key, mean, extra_fields=("mean_accept_prob",), **kwargs)
+        return (
+            mcmc.get_samples(group_by_chain=True)["x"],
+            mcmc.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
+        )
+
+    kernel = SA(model)
+    mcmc = make(kernel, 10)
+    x, _ = run(mcmc, random.key(0), 0.0)
+    assert x.shape == (2, 10, *event_shape)  # gh-2391; (2,) was silently (2, 10)
+    run(mcmc, random.key(1), 10.0)  # gh-2392: rerun must not vmap twice
+    # kernel reused with another num_warmup must match a fresh kernel
+    actual = run(make(kernel, 20), random.key(1), 10.0)
+    expected = run(make(SA(model), 20), random.key(1), 10.0)
+    jax.tree.map(assert_allclose, actual, expected)
+    # explicit init_params are honored
+    init = {"x": jnp.full((2, *event_shape), 100.0)}
+    x, _ = run(make(SA(model), 0), random.key(2), 0.0, init_params=init)
+    assert_allclose(x, 100.0, atol=10)
 
 
 def test_model_with_lift_handler():
@@ -1312,6 +1369,25 @@ def test_fixed_num_steps():
     mcmc.run(rng_key, data, extra_fields=("num_steps",))
     num_steps_list = np.array(mcmc.get_extra_fields()["num_steps"])
     assert all(step == 5 for step in num_steps_list)
+
+
+def test_short_trajectory_length():
+    # The step size is adapted beyond the trajectory length here, which must not
+    # leave HMC with zero leapfrog steps (a chain that never moves).
+    def model():
+        numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    mcmc = MCMC(
+        HMC(model, trajectory_length=1.0),
+        num_warmup=500,
+        num_samples=1000,
+        progress_bar=False,
+    )
+    mcmc.run(random.key(0), extra_fields=("num_steps",))
+    assert (mcmc.get_extra_fields()["num_steps"] >= 1).all()
+    samples = mcmc.get_samples()["x"]
+    assert_allclose(jnp.mean(samples), 0.0, atol=0.15)
+    assert_allclose(jnp.std(samples), 1.0, atol=0.15)
 
 
 @pytest.mark.parametrize("num_steps", [None, 10])

@@ -71,6 +71,7 @@ EXAMPLES = [
     "toy_mixture_model_discrete_enumeration.py  --num-steps=1",
     "ucbadmit.py --num-chains 2",
     "vae.py -n 1",
+    "zero_inflated_poisson.py --num-samples 10 --num-warmup 10 --maxiter 10",
     "ar2.py --num-samples 10 --num-warmup 10 --num-chains 2",
     "ar2.py --num-samples 10 --num-warmup 10 --num-chains 2 --num-data 10 --unroll-loop",
     "holt_winters.py --T 4 --num-samples 10 --num-warmup 10 --num-chains 2",

@@ -7,7 +7,6 @@ from typing import Iterable
 
 import numpy as np
 
-import jax
 import jax.numpy as jnp
 
 import numpyro
@@ -92,7 +91,7 @@ class LocScaleReparam(Reparam):
 
     def __init__(self, centered=None, shape_params=()):
         assert centered is None or isinstance(
-            centered, (int, float, np.generic, np.ndarray, jnp.ndarray, jax.core.Tracer)
+            centered, (int, float, np.generic, np.ndarray, jnp.ndarray)
         )
         assert isinstance(shape_params, (tuple, list))
         assert all(isinstance(name, str) for name in shape_params)
@@ -301,8 +300,18 @@ class NeuTraReparam(Reparam):
             # Differentiably transform.
             x_unconstrained = self.transform(z_unconstrained)
             if compute_density:
-                log_density = self.transform.log_abs_det_jacobian(
-                    z_unconstrained, x_unconstrained
+                # Add the Jacobian of the shared transform once, outside the plates
+                # of this site, so that it is not broadcast over their elements.
+                log_det = dist.Unit(
+                    self.transform.log_abs_det_jacobian(
+                        z_unconstrained, x_unconstrained
+                    )
+                )
+                numpyro.sample(
+                    "_{}_shared_latent_log_det".format(self.guide.prefix),
+                    log_det,
+                    obs=log_det.sample(None),
+                    infer={"is_auxiliary": True, "block_plates": model_plates},
                 )
             self._x_unconstrained = self.guide._unpack_latent(x_unconstrained)
 

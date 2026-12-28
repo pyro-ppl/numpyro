@@ -270,6 +270,11 @@ class BarkerMH(MCMCKernel):
                 - softplus(-dx_flat * y_grad_flat_scaled)
             )
         )
+        # Reject proposals with a NaN acceptance ratio (e.g. a NaN potential or
+        # gradient at y), as HMC does, so that NaN does not reach the adaptation.
+        log_accept_ratio = jnp.where(
+            jnp.isnan(log_accept_ratio), -jnp.inf, log_accept_ratio
+        )
         accept_prob = jnp.clip(jnp.exp(log_accept_ratio), None, 1.0)
 
         x, x_flat, pe, x_grad = jax.lax.cond(

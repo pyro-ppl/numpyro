@@ -12,6 +12,7 @@ import jax.numpy as jnp
 
 import numpyro as pyro
 from numpyro import handlers, infer
+from numpyro.contrib.control_flow import scan
 import numpyro.distributions as dist
 from numpyro.distributions import constraints
 from numpyro.ops.indexing import Vindex
@@ -2525,3 +2526,288 @@ def test_trace_enum_elbo_with_auxiliary_site():
     elbo = infer.TraceEnum_ELBO()
     loss = elbo.loss(random.key(0), {}, model, guide)
     assert jnp.isfinite(loss), f"Expected finite loss, got {loss}"
+
+
+def test_subsample_indices_replayed_from_guide():
+    # The guide sets z = data[ind], so the ELBO does not depend on which indices
+    # are drawn, as long as the model scores the same indices as the guide.
+    data = jnp.arange(10.0)
+    locs = jnp.array([0.0, 1.0])
+
+    @config_enumerate
+    def model():
+        with pyro.plate("data", 10, subsample_size=3) as ind:
+            z = pyro.sample("z", dist.Normal(data[ind], 1.0))
+            c = pyro.sample("c", dist.Categorical(jnp.array([0.5, 0.5])))
+            pyro.sample("obs", dist.Normal(z - data[ind] + locs[c], 1.0), obs=0.0)
+
+    def guide():
+        with pyro.plate("data", 10, subsample_size=3) as ind:
+            pyro.sample("z", dist.Delta(data[ind]))
+
+    elbo = infer.TraceEnum_ELBO(num_particles=10)
+    actual_loss = elbo.loss(random.key(0), {}, model, guide)
+
+    log_z = dist.Normal(0.0, 1.0).log_prob(0.0)
+    log_obs = jax.nn.logsumexp(jnp.log(0.5) + dist.Normal(locs, 1.0).log_prob(0.0))
+    expected_loss = -10 * (log_z + log_obs)
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+@pytest.mark.parametrize("length", [2, 4, 5])
+@pytest.mark.parametrize("history", [1, 2])
+def test_trace_enum_elbo_scores_the_first_steps_of_scan(length, history):
+    # scan unrolls its first steps into `_PREV_*` sites under enum (#2433)
+    ys = jnp.array([8.1, 9.2, 7.7, 8.8, 7.4])[:length]
+    probs = jnp.array([0.3, 0.7])
+    w_locs, z_locs = jnp.array([6.0, 9.0]), jnp.array([-1.0, 1.0])
+
+    @config_enumerate
+    def model():
+        w = pyro.sample("w", dist.Categorical(probs))
+
+        def transition(carry, y):
+            z = pyro.sample("z", dist.Categorical(probs))
+            pyro.sample("y", dist.Normal(w_locs[w] + z_locs[z], 1.0), obs=y)
+            pyro.sample("x", dist.Normal(8.0, 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, ys, history=history)
+
+    def guide():
+        pass
+
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=1).loss(
+        random.key(0), {}, model, guide
+    )
+
+    # sum out z at each step, then w
+    log_probs = dist.Normal(w_locs[:, None] + z_locs, 1.0).log_prob(ys[:, None, None])
+    log_ys = jax.nn.logsumexp(jnp.log(probs) + log_probs, axis=-1).sum(0)
+    log_xs = dist.Normal(8.0, 1.0).log_prob(ys).sum()
+    expected_loss = -jax.nn.logsumexp(jnp.log(probs) + log_ys) - log_xs
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_unsupported_scan():
+    ys = jnp.array([8.1, 9.2, 7.7])
+    elbo = infer.TraceEnum_ELBO(max_plate_nesting=1)
+
+    @config_enumerate
+    def hmm():
+        def transition(z_prev, y):
+            probs = jnp.array([[0.9, 0.1], [0.2, 0.8]])[z_prev]
+            z = pyro.sample("z", dist.Categorical(probs))
+            pyro.sample("y", dist.Normal(8.0 * z, 1.0), obs=y)
+            return z, None
+
+        scan(transition, pyro.sample("z_0", dist.Categorical(jnp.ones(2) / 2)), ys)
+
+    with pytest.raises(NotImplementedError, match="previous step"):
+        elbo.loss(random.key(0), {}, hmm, lambda: None)
+
+    @config_enumerate
+    def unused_global():
+        # `y1` does not use `v`, whose dimension is the time dimension of `y1`. The 2
+        # steps left after unrolling match the 2 values of `v`, so no shape clashes.
+        w = pyro.sample("w", dist.Categorical(jnp.ones(2) / 2))
+        v = pyro.sample("v", dist.Categorical(jnp.ones(2) / 2))
+
+        def transition(carry, y):
+            pyro.sample("y1", dist.Normal(w, 1.0), obs=y)
+            pyro.sample("y2", dist.Normal(w + v, 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, ys)
+
+    with pytest.raises(NotImplementedError, match="time dimension of .* 'y1'"):
+        elbo.loss(random.key(0), {}, unused_global, lambda: None)
+
+    @config_enumerate
+    def factor(length):
+        # `scan` gives the name of the time dimension to the dimension of `z`
+        def transition(carry, y):
+            z = pyro.sample("z", dist.Categorical(jnp.ones(2) / 2))
+            pyro.factor("f", -z * y)
+            return carry, None
+
+        scan(transition, None, ys[:length])
+
+    for length in (2, 3):
+        with pytest.raises(NotImplementedError, match="time dimension of .* 'f'"):
+            elbo.loss(random.key(0), {}, factor, lambda length: None, length)
+
+    @config_enumerate
+    def after_scan():
+        def transition(carry, _):
+            return carry, pyro.sample("z", dist.Categorical(jnp.ones(2) / 2))
+
+        _, zs = scan(transition, None, None, length=3)
+        pyro.sample("y", dist.Normal(zs, 1.0), obs=ys[:, None, None])
+
+    @config_enumerate
+    def second_scan():
+        def first(carry, _):
+            return carry, pyro.sample("z", dist.Categorical(jnp.ones(2) / 2))
+
+        def second(carry, xs):
+            z, y = xs
+            pyro.sample("y", dist.Normal(z, 1.0), obs=y)
+            return carry, None
+
+        _, zs = scan(first, None, None, length=1)
+        scan(second, None, (zs, ys[:1]))
+
+    for model in (after_scan, second_scan):
+        with pytest.raises(NotImplementedError, match="y', which may depend"):
+            elbo.loss(random.key(0), {}, model, lambda: None)
+
+    def model():
+        def transition(carry, y):
+            x = pyro.sample("x", dist.Normal(0.0, 1.0))
+            pyro.sample("y", dist.Normal(x, 1.0), obs=y)
+            return carry, None
+
+        with handlers.scope(prefix="a"):
+            scan(transition, None, ys, history=2)
+
+    def plate_guide():
+        with pyro.plate("time", 3):
+            pyro.sample("a/x", dist.Normal(0.0, 1.0))
+
+    def scan_guide():
+        def transition(carry, _):
+            return carry, pyro.sample("x", dist.Normal(0.0, 1.0))
+
+        with handlers.scope(prefix="a"):
+            scan(transition, None, None, length=3, history=2)
+
+    for guide in (plate_guide, scan_guide):
+        with pytest.raises(NotImplementedError, match="guides"):
+            elbo.loss(random.key(0), {}, model, guide)
+
+
+@pytest.mark.parametrize("length", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("history", [1, 2])
+def test_trace_enum_elbo_scan_lengths(length, history):
+    ys = jnp.arange(length) / 2
+
+    def model():
+        mu = pyro.sample("mu", dist.Normal(0.0, 10.0))
+
+        def transition(carry, y):
+            # `obs_mask` adds a latent site that is not enumerated
+            pyro.sample("y", dist.Normal(mu, 1.0), obs=y, obs_mask=y > 0)
+            return carry, None
+
+        with handlers.scope(prefix="a"):
+            scan(transition, None, ys, history=history)
+
+    def guide():
+        pyro.sample("mu", dist.Delta(1.0))
+
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, guide
+    )
+    log_ys = dist.Normal(1.0, 1.0).log_prob(ys)[1:].sum()
+    expected_loss = -dist.Normal(0.0, 10.0).log_prob(1.0) - log_ys
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_scan_with_unplated_global():
+    # the dimension of `mu` has no `plate`, and it is also the time dimension of `y`
+    ys = jnp.arange(5.0)
+
+    def model():
+        mu = pyro.sample("mu", dist.Normal(jnp.zeros(3), 1.0))
+
+        def transition(carry, y):
+            pyro.sample("y", dist.Normal(mu.sum(), 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, ys)
+
+    def guide():
+        pyro.sample("mu", dist.Delta(jnp.ones(3)))
+
+    with pytest.warns(UserWarning, match="Missing a plate"):
+        actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=1).loss(
+            random.key(0), {}, model, guide
+        )
+    log_mu = 3 * dist.Normal(0.0, 1.0).log_prob(1.0)
+    expected_loss = -log_mu - dist.Normal(3.0, 1.0).log_prob(ys).sum()
+    assert_equal(actual_loss, expected_loss, prec=1e-5)
+
+
+def test_trace_enum_elbo_scan_with_unplated_guide_not_reparameterized():
+    # the score function would mix up the dimension of `n` and the time dimension of `y`
+    def model():
+        n = pyro.sample("n", dist.Poisson(jnp.ones(3)))
+
+        def transition(carry, y):
+            pyro.sample("y", dist.Normal(n.sum(), 1.0), obs=y)
+            return carry, None
+
+        scan(transition, None, jnp.arange(4.0))
+
+    def guide():
+        pyro.sample("n", dist.Poisson(jnp.ones(3)))
+
+    with pytest.raises(NotImplementedError, match="time dimension of .* 'y'"):
+        infer.TraceEnum_ELBO(max_plate_nesting=1).loss(random.key(0), {}, model, guide)
+
+
+def test_trace_enum_elbo_scan_factor_in_plate():
+    # with one step left, `scan` gives the name of the time dimension to the plate
+    ys = jnp.array([0.5, 1.5])
+
+    @config_enumerate
+    def model():
+        def transition(carry, y):
+            pyro.sample("z", dist.Categorical(jnp.ones(2) / 2))
+            with pyro.plate("N", 3):
+                pyro.factor("f", -y * jnp.arange(3.0))
+            return carry, None
+
+        scan(transition, None, ys)
+
+    loss = infer.TraceEnum_ELBO(max_plate_nesting=1).loss(
+        random.key(0), {}, model, lambda: None
+    )
+    assert_equal(loss, 3 * ys.sum(), prec=1e-5)
+
+
+def test_trace_enum_elbo_mask_false():
+    @config_enumerate
+    def model():
+        z = pyro.sample("z", dist.Categorical(jnp.array([0.3, 0.7])))
+        with handlers.mask(mask=False):
+            pyro.sample("y", dist.Normal(z, 1.0), obs=1.0)
+
+    loss = infer.TraceEnum_ELBO(max_plate_nesting=0).loss(
+        random.key(0), {}, model, lambda: None
+    )
+    assert_equal(loss, 0.0, prec=1e-5)
+
+
+def test_trace_enum_elbo_scan_uses_the_minibatch_of_the_guide():
+    data = jnp.arange(6.0)
+
+    def model():
+        with pyro.plate("N", 6, subsample_size=2):
+            x = pyro.sample("x", dist.Normal(0.0, 1.0))
+
+        def transition(carry, _):
+            with pyro.plate("N", 6, subsample_size=2) as idx:
+                pyro.sample("y", dist.Normal(x, 1.0), obs=data[idx])
+            return carry, None
+
+        scan(transition, None, None, length=3)
+
+    def guide():
+        with pyro.plate("N", 6, subsample_size=2) as idx:
+            pyro.sample("x", dist.Delta(data[idx]))
+
+    args = random.key(0), {}, model, guide
+    actual_loss = infer.TraceEnum_ELBO(max_plate_nesting=1).loss(*args)
+    assert_equal(actual_loss, infer.Trace_ELBO().loss(*args), prec=1e-5)

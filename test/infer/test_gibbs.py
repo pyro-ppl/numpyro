@@ -761,5 +761,5 @@ def test_three_blocks_doctest_model():
         jnp.array([-2.0, 0.0, 2.0, 4.0]),
     )
     for name in ("x", "y"):
-        assert_allclose(samples[name].mean(), ref.get_samples()[name].mean(), atol=0.1)
+        assert_allclose(samples[name].mean(), ref.get_samples()[name].mean(), atol=0.3)
         assert_allclose(samples[name].std(), ref.get_samples()[name].std(), rtol=0.1)

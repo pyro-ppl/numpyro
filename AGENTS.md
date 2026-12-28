@@ -4,12 +4,7 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 ## Environment
 
-Dependencies are managed with `uv` (`uv.lock` is committed). Dev tooling lives in PEP 735 dependency groups, not extras, so the `pip install -e '.[dev,...]'` line in `Makefile`/`CONTRIBUTING.md` is out of date. Mirror CI instead:
-
-```sh
-uv sync --extra cpu --group dev --group test            # core development
-uv sync --extra cpu --group dev --group test --group docs --group examples   # + docs / examples
-```
+Use the setup commands in [CONTRIBUTING.md](CONTRIBUTING.md#setup) for a development environment. The CPU extra selects the JAX backend, and PEP 735 dependency groups provide the development, test, documentation, and example tools. `make install` includes all four groups. The local `uv.lock` is ignored by Git.
 
 Prefix commands with `uv run` (or activate `.venv`). `funsor` is pulled from git (`[tool.uv.sources]`).
 
@@ -99,4 +94,5 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 
 - Version lives in `numpyro/version.py` (`scripts/update_version.py` bumps it everywhere).
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
+- Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
 - PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.

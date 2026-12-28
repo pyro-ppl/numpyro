@@ -465,9 +465,7 @@ def vsbc_diagnostic(
     # Run M independent SVI fits. Handlers (condition, seed) are applied
     # inside the mapped function so each iteration gets fresh state.
     rng_key, key_sim = random.split(rng_key)
-    sim_keys = random.split(key_sim, num_simulations * 2).reshape(
-        num_simulations, 2, -1
-    )
+    sim_keys = random.split(key_sim, (num_simulations, 2))
 
     def _single_simulation(carry):
         key_svi, key_post, sim_data, theta_true = carry
