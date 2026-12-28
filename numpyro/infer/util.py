@@ -381,27 +381,6 @@ def _init_to_unconstrained_value(site=None, values={}):
         return partial(_init_to_unconstrained_value, values=values)
 
 
-def _broadcast_init(init_strategy):
-    # an init strategy may return a value that omits batch axes of the site;
-    # values with more dims pass through (e.g. a series for a `scan` site)
-    def substitute_fn(site):
-        value = init_strategy(site)
-        if value is not None and site["type"] == "sample":
-            shape = site["fn"].shape(site["kwargs"]["sample_shape"])
-            if jnp.ndim(value) <= len(shape):
-                try:
-                    value = jnp.broadcast_to(value, shape)
-                except ValueError as e:
-                    raise ValueError(
-                        f"Init value for site '{site['name']}' with shape "
-                        f"{jnp.shape(value)} cannot be broadcast to the site "
-                        f"shape {shape}."
-                    ) from e
-        return value
-
-    return substitute_fn
-
-
 def _normalize_init_strategy(init_strategy):
     """Return a partial of a per-site initialization function.
 
@@ -517,9 +496,7 @@ def find_valid_initial_params(
                     model_ = model.fn
 
             # Wrap model in a `substitute` handler to initialize from `init_loc_fn`.
-            seeded_model = substitute(
-                seed(model_, subkey), substitute_fn=_broadcast_init(init_strategy)
-            )
+            seeded_model = substitute(seed(model_, subkey), substitute_fn=init_strategy)
             model_trace = trace(seeded_model).get_trace(*model_args, **model_kwargs)
             constrained_values, inv_transforms = {}, {}
             for k, v in model_trace.items():
@@ -540,14 +517,7 @@ def find_valid_initial_params(
             params = {}
             for k, v in prototype_params.items():
                 if k in init_values:
-                    try:
-                        params[k] = jnp.broadcast_to(init_values[k], jnp.shape(v))
-                    except ValueError as e:
-                        raise ValueError(
-                            f"Init value for site '{k}' with shape "
-                            f"{jnp.shape(init_values[k])} cannot be broadcast to "
-                            f"the site shape {jnp.shape(v)}."
-                        ) from e
+                    params[k] = init_values[k]
                 else:
                     params[k] = random.uniform(
                         subkey, jnp.shape(v), minval=-radius, maxval=radius
@@ -871,7 +841,7 @@ def initialize_model(
     init_strategy = _normalize_init_strategy(init_strategy)
     substituted_model = substitute(
         seed(model, rng_key if is_prng_key(rng_key) else rng_key[0]),
-        substitute_fn=_broadcast_init(init_strategy),
+        substitute_fn=init_strategy,
     )
     (
         inv_transforms,
@@ -900,6 +870,17 @@ def initialize_model(
         and not v["is_observed"]
         and not v["fn"].support.is_discrete
     }
+    for name, value in constrained_values.items():
+        site = model_trace[name]
+        if "_scan_current_index" in site["infer"]:
+            continue  # `fn` may report another shape after `scan`
+        shape = site["fn"].shape(site["kwargs"]["sample_shape"])
+        # a support with array bounds can add elements to `shape`
+        if jnp.size(value) < np.prod(shape):
+            raise ValueError(
+                f"Init value for site '{name}' has shape {jnp.shape(value)}, "
+                f"but the site has shape {shape}."
+            )
 
     potential_fn, postprocess_fn = get_potential_fn(
         model,
@@ -912,7 +893,9 @@ def initialize_model(
     )
 
     if (init_strategy.func is init_to_value) and not replay_model:
-        init_values = init_strategy.keywords.get("values", {})
+        values = init_strategy.keywords.get("values", {})
+        # use the traced values, which have the shapes of the sites
+        init_values = {k: v for k, v in constrained_values.items() if k in values}
         unconstrained_values = transform_fn(inv_transforms, init_values, invert=True)
         init_strategy = _init_to_unconstrained_value(values=unconstrained_values)
     prototype_params = transform_fn(inv_transforms, constrained_values, invert=True)
