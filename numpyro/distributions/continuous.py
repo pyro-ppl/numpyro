@@ -3992,9 +3992,10 @@ class SkewMultivariateStudentT(Distribution):
     matrix :math:`\Omega = L L^\top`, given by its lower Cholesky factor
     :attr:`scale_tril`, and skewness (slant) vector
     :math:`\alpha \in \mathbb{R}^d`. It is the distribution of
-    :math:`\xi + Z / \sqrt{V / \nu}` where :math:`Z` follows a multivariate
-    skew-normal distribution with location zero, scale matrix :math:`\Omega` and
-    skewness :math:`\alpha`, independent of :math:`V \sim \chi^2(\nu)`.
+    :math:`\xi + Z / \sqrt{V / \nu}` where :math:`Z` follows
+    :class:`SkewMultivariateNormal` with location zero, scale matrix
+    :math:`\Omega` and skewness :math:`\alpha`, independent of
+    :math:`V \sim \chi^2(\nu)`.
 
     The Probability Density Function (PDF) is:
 
@@ -4012,7 +4013,7 @@ class SkewMultivariateStudentT(Distribution):
     :math:`Q(x) = (x - \xi)^\top \Omega^{-1} (x - \xi)` and
     :math:`\omega = \mathrm{diag}(\sqrt{\Omega_{11}}, \ldots, \sqrt{\Omega_{dd}})`.
     Setting :math:`\alpha = 0` recovers :class:`MultivariateStudentT`, and
-    :math:`\nu \to \infty` gives the multivariate skew-normal distribution.
+    :math:`\nu \to \infty` gives :class:`SkewMultivariateNormal`.
 
     The moments and the sampler are expressed through the whitened skewness
 
@@ -4894,21 +4895,10 @@ class SkewMultivariateNormal(Distribution):
             validate_args=validate_args,
         )
 
-    def _scaled_skewness(self) -> Array:
-        r"""Skewness in the units of the data, :math:`\omega^{-1} \alpha`."""
-        return self.skewness / jnp.sqrt(jnp.sum(jnp.square(self.scale_tril), axis=-1))
-
-    def _whitened_skewness(self) -> tuple[Array, Array]:
-        r"""The pair :math:`(\lambda, r)`, where :math:`r` keeps a trailing
-        dimension of size 1."""
-        lam = jnp.einsum("...ji,...j->...i", self.scale_tril, self._scaled_skewness())
-        r = jnp.sqrt(1.0 + jnp.sum(jnp.square(lam), axis=-1, keepdims=True))
-        return lam, r
-
     def _mean_shift(self) -> Array:
         r"""Offset of the mean from :attr:`loc`,
         :math:`\sqrt{2 / \pi} \, L \lambda / r`."""
-        lam, r = self._whitened_skewness()
+        lam, r = _whitened_skewness(self.scale_tril, self.skewness)
         return jnp.sqrt(2 / jnp.pi) * _batch_mv(jnp.asarray(self.scale_tril), lam / r)
 
     def sample(
@@ -4932,15 +4922,9 @@ class SkewMultivariateNormal(Distribution):
         """
         assert is_prng_key(key)
         assert key is not None
-        key_skew, key_normal = random.split(key)
-        shape = sample_shape + self.batch_shape
-        u0 = jnp.abs(random.normal(key_skew, shape=shape + (1,)))
-        u1 = random.normal(key_normal, shape=shape + self.event_shape)
-        lam, r = self._whitened_skewness()
-        # Dividing by r first keeps every factor bounded for large skewness.
-        direction = lam / r
-        projection = jnp.sum(direction * u1, axis=-1, keepdims=True)
-        z = u1 + direction * (u0 - projection * (r / (1.0 + r)))
+        z = _sample_whitened_skew_normal(
+            key, self.scale_tril, self.skewness, sample_shape + self.shape()
+        )
         return self.loc + _batch_mv(jnp.asarray(self.scale_tril), z)
 
     @validate_sample
@@ -4971,7 +4955,8 @@ class SkewMultivariateNormal(Distribution):
         normalize_term = tri_logabsdet(self.scale_tril) + 0.5 * self.event_shape[
             0
         ] * jnp.log(2 * jnp.pi)
-        skew_term = log_ndtr(jnp.sum(self._scaled_skewness() * diff, axis=-1))
+        scaled = _scaled_skewness(self.scale_tril, self.skewness)
+        skew_term = log_ndtr(jnp.sum(scaled * diff, axis=-1))
         return jnp.log(2.0) - 0.5 * M - normalize_term + skew_term
 
     @property
