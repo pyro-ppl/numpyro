@@ -125,7 +125,8 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
                     model_kwargs=model_kwargs,
                 )
             )
-            init_params = params_info.z
+            if init_params is None:
+                init_params = params_info.z
         return init_params
 
     @property

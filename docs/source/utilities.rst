@@ -56,6 +56,10 @@ constrain_fn
 ------------
 .. autofunction:: numpyro.infer.util.constrain_fn
 
+init_params_from_values
+-----------------------
+.. autofunction:: numpyro.infer.util.init_params_from_values
+
 unconstrain_fn
 --------------
 .. autofunction:: numpyro.infer.util.unconstrain_fn

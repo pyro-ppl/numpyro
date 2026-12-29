@@ -969,6 +969,127 @@ def initialize_model(
     )
 
 
+def init_params_from_values(
+    rng_key,
+    model,
+    values,
+    *,
+    num_chains=1,
+    model_args=(),
+    model_kwargs=None,
+    forward_mode_differentiation=False,
+    validate_grad=True,
+):
+    """
+    (EXPERIMENTAL INTERFACE) Convert initial values in the constrained space, which can
+    differ between chains, to the unconstrained `init_params` that
+    :meth:`MCMC.run() <numpyro.infer.mcmc.MCMC.run>` expects. Continuous latent sites that
+    do not appear in `values` are initialized with
+    :func:`~numpyro.infer.initialization.init_to_uniform`, independently for each chain.
+
+    To start all chains from the same values, it is simpler to use the
+    :func:`~numpyro.infer.initialization.init_to_value` strategy.
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> import numpyro
+        >>> import numpyro.distributions as dist
+        >>> from numpyro.infer import MCMC, NUTS
+        >>> from numpyro.infer.util import init_params_from_values
+        >>> def model(y):
+        ...     loc = numpyro.sample("loc", dist.Normal(0.0, 10.0))
+        ...     scale = numpyro.sample("scale", dist.HalfNormal(5.0))
+        ...     numpyro.sample("obs", dist.Normal(loc, scale), obs=y)
+        >>> y = jnp.array([1.0, 2.0, 3.0])
+        >>> init_params = init_params_from_values(
+        ...     jax.random.key(0),
+        ...     model,
+        ...     {"scale": jnp.array([0.5, 1.0, 2.0])},  # one value for each chain
+        ...     num_chains=3,
+        ...     model_args=(y,),
+        ... )
+        >>> mcmc = MCMC(
+        ...     NUTS(model),
+        ...     num_warmup=10,
+        ...     num_samples=10,
+        ...     num_chains=3,
+        ...     chain_method="vectorized",
+        ...     progress_bar=False,
+        ... )
+        >>> mcmc.run(jax.random.key(1), y, init_params=init_params)
+
+    :param jax.random.key rng_key: random number generator seed, used for the sites that
+        do not appear in `values`.
+    :param model: Python callable containing Pyro primitives. If the kernel is given a
+        reparameterized model, pass the same model here.
+    :param dict values: dictionary of constrained initial values keyed by site name. If
+        `num_chains` is larger than 1, each value must have a leading dimension of size
+        `num_chains`; the rest is broadcast to the shape of its site if possible.
+    :param int num_chains: number of chains. As for the `init_params` argument of
+        :meth:`MCMC.run() <numpyro.infer.mcmc.MCMC.run>`, there is no chain dimension if
+        this is 1. Defaults to 1.
+    :param tuple model_args: args provided to the model.
+    :param dict model_kwargs: kwargs provided to the model.
+    :param bool forward_mode_differentiation: whether to use forward-mode differentiation
+        or reverse-mode differentiation. Defaults to False.
+    :param bool validate_grad: whether to validate gradient of the initial params.
+        Defaults to True.
+    :return: dictionary of unconstrained initial values for all continuous latent sites.
+    """
+    values = {name: jnp.asarray(value) for name, value in values.items()}
+    if num_chains > 1:
+        for name, value in values.items():
+            if jnp.shape(value)[:1] != (num_chains,):
+                raise ValueError(
+                    f"Initial value for site '{name}' has shape {jnp.shape(value)}, but"
+                    f" its leading dimension must be `num_chains` = {num_chains}."
+                )
+
+    def init_chain(chain):
+        chain_key, chain_values = chain
+        return initialize_model(
+            chain_key,
+            model,
+            init_strategy=init_to_value(values=chain_values),
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+            forward_mode_differentiation=forward_mode_differentiation,
+            validate_grad=validate_grad,
+        ).param_info
+
+    if num_chains == 1:
+        params = init_chain((rng_key, values)).z
+    else:
+        chains = (random.split(rng_key, num_chains), values)
+        param_info = lax.map(init_chain, chains)
+        params = param_info.z
+        # `initialize_model` cannot raise for an invalid chain inside `lax.map`.
+        is_valid = jnp.isfinite(param_info.potential_energy)
+        for leaf in jax.tree.leaves(param_info.z_grad):
+            is_valid &= jnp.isfinite(leaf).reshape((num_chains, -1)).all(axis=-1)
+        if not_jax_tracer(is_valid) and not device_get(is_valid.all()):
+            index = int(jnp.argmin(is_valid))
+            message = f"Cannot find valid initial parameters for chain {index}."
+            try:
+                # Repeat the failed chain outside of `lax.map` to show the cause.
+                init_chain(jax.tree.map(lambda x: x[index], chains))
+            except (RuntimeError, ValueError) as e:
+                raise RuntimeError(f"{message} {e}") from e
+            raise RuntimeError(message)
+
+    unknown = sorted(set(values) - set(params))
+    if unknown:
+        raise ValueError(
+            f"`values` has names {unknown}, which are not continuous latent sites of the"
+            f" model. The continuous latent sites are {sorted(params)}."
+        )
+    return params
+
+
 def _predictive(
     rng_key,
     model,
