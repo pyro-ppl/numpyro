@@ -31,7 +31,7 @@ Variants CI runs, which matter when touching the corresponding code:
 ```sh
 JAX_ENABLE_X64=1 pytest -vs test/infer/test_mcmc.py -k x64                      # double precision
 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs test/infer/test_mcmc.py -k "chain or pmap or vmap"   # multi-chain
-JAX_ENABLE_CUSTOM_PRNG=1 pytest -vs test/infer/test_mcmc.py                     # typed PRNG keys
+JAX_LEGACY_PRNG_KEY=error pytest -vs test/infer/test_mcmc.py                    # no raw uint32 PRNG keys
 JAX_CHECK_TRACER_LEAKS=1 pytest -vs test/infer/test_mcmc.py::test_chain_inside_jit
 CI=1 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs -k test_example   # runs examples/ scripts
 ```

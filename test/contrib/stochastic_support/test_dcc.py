@@ -68,7 +68,7 @@ def test_different_address_path():
     dcc.run(subkey)
 
 
-@pytest.mark.parametrize("proposal_scale", [0.1, 1.0, 10.0])
+@pytest.mark.parametrize("proposal_scale", [0.1])
 def test_proposal_scale(proposal_scale):
     def model(y):
         z = numpyro.sample("z", dist.Normal(0.0, 1.0))

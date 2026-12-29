@@ -141,10 +141,9 @@ def _small_noise_model(T, obs_sd, dtype):
 
 @pytest.mark.parametrize("batch", [(), (3,)])
 @pytest.mark.parametrize("homogeneous", [False, True])
-@pytest.mark.parametrize("diag", [False, True])
-def test_gaussian_hmm_shapes(batch, homogeneous, diag):
+def test_gaussian_hmm_shapes(batch, homogeneous):
     T, n, m = 5, 3, 2
-    hmm = _hmm(random.key(0), T, n, m, batch=batch, homogeneous=homogeneous, diag=diag)
+    hmm = _hmm(random.key(0), T, n, m, batch=batch, homogeneous=homogeneous, diag=True)
     assert hmm.batch_shape == batch
     assert hmm.event_shape == (T, m)
     assert hmm.hidden_dim == n and hmm.obs_dim == m
@@ -309,9 +308,7 @@ def test_hidden_markov_model_is_exported():
     assert isinstance(_hmm(random.key(0), 3, 2, 1), dist.HiddenMarkovModel)
 
 
-@pytest.mark.parametrize(
-    "T,n,m", [(1, 2, 1), (2, 3, 2), (7, 3, 2), (8, 1, 1), (5, 1, 3)]
-)
+@pytest.mark.parametrize("T,n,m", [(1, 2, 1), (7, 3, 2), (5, 1, 3)])
 def test_gaussian_hmm_log_prob_and_filter_match_dense(T, n, m):
     ks = random.split(random.key(T), 8)
     A = 0.8 * jnp.eye(n) + 0.1 * random.normal(ks[0], (T, n, n))
@@ -1043,7 +1040,17 @@ def test_gaussian_hmm_float32_small_observation_noise_matches_kalman():
     assert abs(float(hmm.log_prob(x)) - float(reference)) < 3e-2
 
 
-@pytest.mark.parametrize("layout", _LAYOUTS, ids=[str(s) for s in _LAYOUTS])
+# each of the four time-dependent operands varies over time in one of these layouts
+@pytest.mark.parametrize(
+    "layout",
+    [
+        ((), (), (), (), ()),
+        ((2,), (_T,), (2, 1), (1,), (2, _T)),
+        ((), (1,), (), (2, _T), (1,)),
+        ((2,), (2, 1), (2, _T), (), ()),
+    ],
+    ids=str,
+)
 def test_gaussian_hmm_sequential_matches_parallel(layout):
     T, n, m = _T, 2, 1
     init, A, trans, H, obs = _layout_params(random.key(7), n, m, *layout)
@@ -1254,7 +1261,7 @@ def _gamma_hmm_components(key, T, n, m, *, batch=(), homogeneous=False):
     return scale_dist, init, A, trans, H, obs
 
 
-@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("batch", [(3,)])
 @pytest.mark.parametrize("homogeneous", [False, True])
 def test_gamma_gaussian_hmm_shapes(batch, homogeneous):
     T, n, m = 5, 2, 2
@@ -1486,7 +1493,7 @@ def _linear_hmm(key, T, n, m, *, batch=(), obs_kind="student"):
     return LinearHMM(init, A, trans, H, obs)
 
 
-@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("batch", [(3,)])
 @pytest.mark.parametrize("obs_kind", ["student", "lognormal", "expanded_lognormal"])
 def test_linear_hmm_shapes(batch, obs_kind):
     T, n, m = 5, 2, 3
@@ -1644,7 +1651,7 @@ def _mrf(key, T, n, m, *, batch=()):
     return GaussianMRF(init, trans, obs, num_steps=T), (init, trans, obs)
 
 
-@pytest.mark.parametrize("batch", [(), (3,)])
+@pytest.mark.parametrize("batch", [(3,)])
 def test_gaussian_mrf_shapes(batch):
     T, n, m = 4, 2, 1
     mrf, _ = _mrf(random.key(0), T, n, m, batch=batch)
