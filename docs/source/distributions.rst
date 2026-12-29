@@ -436,6 +436,14 @@ SoftLaplace
     :show-inheritance:
     :member-order: bysource
 
+Stable
+^^^^^^
+.. autoclass:: numpyro.distributions.stable.Stable
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 StudentT
 ^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.StudentT

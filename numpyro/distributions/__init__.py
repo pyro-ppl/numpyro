@@ -125,6 +125,7 @@ from numpyro.distributions.hmm import (
 )
 from numpyro.distributions.kl import kl_divergence
 from numpyro.distributions.mixtures import Mixture, MixtureGeneral, MixtureSameFamily
+from numpyro.distributions.stable import Stable
 from numpyro.distributions.transforms import biject_to
 from numpyro.distributions.truncated import (
     DoublyTruncatedPowerLaw,
@@ -253,6 +254,7 @@ __all__ = [
     "SkewMultivariateNormal",
     "SkewMultivariateStudentT",
     "SoftLaplace",
+    "Stable",
     "StudentT",
     "TransformedDistribution",
     "TruncatedCauchy",
