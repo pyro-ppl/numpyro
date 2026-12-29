@@ -487,6 +487,14 @@ HiddenMarkovModel
     :show-inheritance:
     :member-order: bysource
 
+DiscreteHMM
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.DiscreteHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 GaussianHMM
 ^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.hmm.GaussianHMM
