@@ -3820,7 +3820,8 @@ class MultivariateStudentT(Distribution):
             scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
         )
         event_shape = jnp.shape(self.scale_tril)[-1:]
-        self._chi2 = Chi2(self.df)
+        # Broadcast df so that batch elements do not share the draws of `_chi2`.
+        self._chi2 = Chi2(jnp.broadcast_to(self.df, batch_shape))
         super(MultivariateStudentT, self).__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
