@@ -4513,9 +4513,11 @@ class SkewMultivariateNormal(Distribution):
 
     1. *The multivariate skew-normal distribution*,
        A. Azzalini and A. Dalla Valle (1996), Biometrika 83(4), 715-726.
+       https://doi.org/10.1093/biomet/83.4.715
     2. *Statistical applications of the multivariate skew normal distribution*,
        A. Azzalini and A. Capitanio (1999), Journal of the Royal Statistical
        Society: Series B 61(3), 579-602.
+       https://doi.org/10.1111/1467-9868.00194
 
     **Example:**
 
@@ -4565,6 +4567,7 @@ class SkewMultivariateNormal(Distribution):
             jnp.shape(loc)[:-1], jnp.shape(scale_tril)[:-2], jnp.shape(skewness)[:-1]
         )
         event_shape = jnp.shape(scale_tril)[-1:]
+        assert jnp.shape(skewness)[-1:] == event_shape
         (self.loc,) = promote_shapes(loc, shape=batch_shape + jnp.shape(loc)[-1:])
         (self.scale_tril,) = promote_shapes(
             scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
@@ -4645,9 +4648,11 @@ class SkewMultivariateNormal(Distribution):
             skew-normal distribution.
         """
         diff = value - self.loc
-        # `_batch_mahalanobis` needs `diff` to carry the full batch shape.
+        # `_batch_mahalanobis` needs `diff` to carry the batch shape of `scale_tril`
+        # (#2412). `batch_shape` is static, so it is stale under `vmap`.
         diff = jnp.broadcast_to(
-            diff, lax.broadcast_shapes(jnp.shape(diff), self.shape())
+            diff,
+            lax.broadcast_shapes(jnp.shape(diff), jnp.shape(self.scale_tril)[:-1]),
         )
         M = _batch_mahalanobis(self.scale_tril, diff)
         normalize_term = tri_logabsdet(self.scale_tril) + 0.5 * self.event_shape[
