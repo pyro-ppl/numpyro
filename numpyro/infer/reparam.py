@@ -26,7 +26,7 @@ from numpyro.distributions.util import (
     safe_normalize,
     sum_rightmost,
 )
-from numpyro.infer.autoguide import AutoContinuous
+from numpyro.infer.autoguide import AutoContinuous, AutoStructured
 from numpyro.ops.gaussian import is_gaussian_noise
 from numpyro.util import not_jax_tracer
 
@@ -690,3 +690,169 @@ class LinearHMMReparam(Reparam):
                 hmm, fn.transforms, validate_args=fn._validate_args
             )
         return hmm
+
+
+class SplitReparam(Reparam):
+    """
+    Reparameterizer to split a latent variable along an event dimension, similar
+    to :func:`jax.numpy.split`, e.g. to put the low-frequency part of a
+    :class:`DiscreteCosineReparam` time series in a dense mass matrix block::
+
+        config = {"x": DiscreteCosineReparam(), "x_dct": SplitReparam([10, 90], -1)}
+        model = handlers.reparam(model, config)
+        nuts = NUTS(model, dense_mass=[("x_dct_split_0", "scale")])
+
+    The parts ``{name}_split_{i}`` have an
+    :class:`~numpyro.distributions.ImproperUniform` prior, so the model can no
+    longer draw prior samples. The support must be elementwise (e.g. real or
+    positive) with scalar parameters. This works only for latent variables.
+
+    :param list sections: Size of each part; the sizes sum to the size of ``dim``.
+    :param int dim: Negative event dimension along which to split.
+    """
+
+    def __init__(self, sections, dim):
+        assert isinstance(dim, int) and dim < 0
+        self.sections = list(sections)
+        self.dim = dim
+
+    def __call__(self, name, fn, obs):
+        assert obs is None, "SplitReparam does not support observe statements"
+        support = fn.support
+        while isinstance(support, constraints.independent):
+            support = support.base_constraint
+        # shortcut: array-valued support parameters (e.g. interval bounds) are
+        # rejected rather than sliced; slice them along `dim` if users need it.
+        if (
+            -self.dim > fn.event_dim
+            or sum(self.sections) != fn.event_shape[self.dim]
+            or support.event_dim
+            or any(jnp.ndim(p) for p in jax.tree.leaves(support))
+        ):
+            raise ValueError(
+                f"Cannot split site {name} with event shape {fn.event_shape} and"
+                f" support {fn.support} into {self.sections} along dim {self.dim}."
+                " The support must be elementwise with scalar parameters."
+            )
+        parts = []
+        for i, size in enumerate(self.sections):
+            event_shape = list(fn.event_shape)
+            event_shape[self.dim] = size
+            part = dist.ImproperUniform(support, fn.batch_shape, tuple(event_shape))
+            parts.append(numpyro.sample(f"{name}_split_{i}", part))
+        value = jnp.concatenate(parts, axis=self.dim)
+        numpyro.factor(f"{name}_factor", fn.log_prob(value))
+        return None, value
+
+
+class StructuredReparam(Reparam):
+    """
+    Preconditioning reparameterizer of multiple latent variables, using a
+    trained :class:`~numpyro.infer.autoguide.AutoStructured` guide::
+
+        structured = StructuredReparam(guide, svi.get_params(svi_state))
+        mcmc = MCMC(NUTS(structured.reparam(model)), ...)
+
+    Each latent site becomes a deterministic function of auxiliary sites
+    ``{name}_aux`` with a flat prior, plus a factor with its log density and log
+    Jacobian determinant. Sites with a ``"delta"`` conditional are fixed at the
+    guide's point estimate, shifted by their upstream dependencies, which
+    approximates the model. This works only for latent variables whose supports
+    do not depend on other latent sites; all sites must share one instance, and
+    the model must have static structure.
+
+    :param ~numpyro.infer.autoguide.AutoStructured guide: A trained guide.
+    :param dict params: Trained parameters of the guide.
+    """
+
+    def __init__(self, guide, params):
+        if not isinstance(guide, AutoStructured):
+            raise TypeError(f"Expected an AutoStructured guide, got {type(guide)}.")
+        self.guide = guide
+        self.params = params
+        self._deltas = {}
+
+    def reparam(self, fn=None):
+        config = dict.fromkeys(self.guide._sites, self)
+        return numpyro.handlers.reparam(fn, config=config)
+
+    def __call__(self, name, fn, obs):
+        assert obs is None, "StructuredReparam does not support observe statements"
+        if name not in self._deltas:  # On the first site, draw all auxiliary variables.
+            # Masking removes the Normal(0, 1) prior of the auxiliary variables.
+            get_deltas = numpyro.handlers.mask(self.guide.get_deltas, mask=False)
+            self._deltas = numpyro.handlers.substitute(get_deltas, self.params)()
+        delta = self._deltas.pop(name)
+        numpyro.factor(f"{name}_factor", fn.log_prob(delta.v) - delta.log_density)
+        return None, delta.v
+
+
+class AutoReparam:
+    """
+    Applies a recommended reparameterizer to each latent site, chosen from its
+    distribution: :class:`TransformReparam` for a
+    :class:`~numpyro.distributions.TransformedDistribution` (the new base site is
+    then configured in turn), :class:`ProjectedNormalReparam` for a
+    :class:`~numpyro.distributions.ProjectedNormal`, and :class:`LocScaleReparam`
+    for location-scale families with real support. Other sites, and sites that
+    already have a value (``obs=`` or handlers applied before this one, e.g.
+    ``AutoReparam()(handlers.condition(model, data))``), are left unchanged. Use
+    it as a decorator or as the ``config`` of :class:`~numpyro.handlers.reparam`:
+
+    .. doctest::
+
+        >>> import numpyro
+        >>> import numpyro.distributions as dist
+        >>> from numpyro.infer.reparam import AutoReparam
+        >>> @AutoReparam(centered=0.0)
+        ... def model():
+        ...     mu = numpyro.sample("mu", dist.Normal(0, 5))
+        ...     tau = numpyro.sample("tau", dist.HalfCauchy(5))
+        ...     with numpyro.plate("J", 8):
+        ...         numpyro.sample("theta", dist.Normal(mu, tau))
+        >>> trace = numpyro.handlers.trace(numpyro.handlers.seed(model, 0)).get_trace()
+        >>> [name for name, site in trace.items() if site["type"] == "sample"]
+        ['mu_decentered', 'tau', 'theta_decentered']
+
+    .. warning:: The choices may change across releases. Read the ``config``
+        dict after running the model once to inspect or save them. Choices are
+        cached by site name, so use one instance per model.
+
+    :param centered: Centering of :class:`LocScaleReparam`. If None (default), it
+        is learned per element, which suits SVI; MCMC keeps it at its initial
+        value 0.5, so pass ``centered=0.0`` to fully decenter.
+    """
+
+    def __init__(self, *, centered=None):
+        self.centered = centered
+        self.config = {}
+
+    def __call__(self, msg_or_fn):
+        if not isinstance(msg_or_fn, dict):  # Used as a decorator.
+            return numpyro.handlers.reparam(msg_or_fn, config=self)
+        name, fn, value = msg_or_fn["name"], msg_or_fn["fn"], msg_or_fn["value"]
+        # Not cached, so that the same model can later run with the site latent.
+        if value is not None:
+            return None
+        if name not in self.config:
+            self.config[name] = self._configure(name, fn)
+        return self.config[name]
+
+    def _configure(self, name, fn):
+        while isinstance(fn, (dist.Independent, dist.ExpandedDistribution)):
+            fn = fn.base_dist
+        if isinstance(fn, dist.TransformedDistribution):
+            return TransformReparam()
+        if isinstance(fn, dist.ProjectedNormal):
+            return ProjectedNormalReparam()
+        params = set(fn.arg_constraints)
+        # Unwrap like LocScaleReparam does, so that it accepts the chosen sites.
+        support = getattr(fn.support, "base_constraint", fn.support)
+        # The name check avoids reparametrizing the new decentered sites forever.
+        if (
+            {"loc", "scale"} <= params
+            and support is constraints.real
+            and not name.endswith("_decentered")
+        ):
+            shape_params = sorted(params - {"loc", "scale"})
+            return LocScaleReparam(self.centered, shape_params=shape_params)

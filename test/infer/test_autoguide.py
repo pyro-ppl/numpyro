@@ -36,6 +36,7 @@ from numpyro.infer.autoguide import (
     AutoMultivariateNormal,
     AutoNormal,
     AutoSemiDAIS,
+    AutoStructured,
     AutoSurrogateLikelihoodDAIS,
 )
 from numpyro.infer.initialization import (
@@ -66,6 +67,7 @@ init_strategy = init_to_median(num_samples=2)
         AutoNormal,
         AutoDelta,
         AutoGuideList,
+        AutoStructured,
     ],
 )
 def test_beta_bernoulli(auto_class):
@@ -104,7 +106,7 @@ def test_beta_bernoulli(auto_class):
     assert_allclose(posterior_mean, true_coefs, atol=0.05)
 
     # assume AutoGuideList does not have AutoDAIS, AutoDelta, AutoIAFNormal, or AutoBNAFNormal
-    if auto_class not in (AutoDAIS, AutoIAFNormal, AutoBNAFNormal):
+    if auto_class not in (AutoDAIS, AutoIAFNormal, AutoBNAFNormal, AutoStructured):
         median = guide.median(params)
         assert median["beta"].shape == (2,)
         # test .quantile method

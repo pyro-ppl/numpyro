@@ -41,6 +41,7 @@ from numpyro.distributions.util import (
 from numpyro.infer import Predictive
 from numpyro.infer.elbo import Trace_ELBO
 from numpyro.infer.initialization import init_to_median, init_to_uniform
+from numpyro.infer.inspect import get_dependencies
 from numpyro.infer.util import (
     helpful_support_errors,
     initialize_model,
@@ -65,6 +66,7 @@ __all__ = [
     "AutoBNAFNormal",
     "AutoIAFNormal",
     "AutoDelta",
+    "AutoStructured",
     "AutoSemiDAIS",
     "AutoSurrogateLikelihoodDAIS",
 ]
@@ -645,6 +647,162 @@ class AutoDelta(AutoGuide):
     def median(self, params):
         locs = {k: params["{}_{}_loc".format(k, self.prefix)] for k in self._init_locs}
         return locs
+
+
+class AutoStructured(AutoGuide):
+    """
+    Structured guide whose conditionals are Delta, Normal or MultivariateNormal
+    in unconstrained space, and whose latent sites can depend linearly on
+    upstream latent sites. Once trained, it can precondition HMC and NUTS via
+    :class:`~numpyro.infer.reparam.StructuredReparam`. Usage::
+
+        guide = AutoStructured(
+            model, conditionals={"x": "normal", "y": "delta"}, dependencies={"y": ["x"]}
+        )
+
+    Latent sites are flattened with their plate dimensions, which must not be
+    subsampled; an ``"mvn"`` site with ``n`` elements has ``n * n`` parameters,
+    and a dependency of such a site on another one with ``m`` has ``n * m``.
+
+    :param callable model: A NumPyro model.
+    :param str prefix: a prefix that will be prefixed to all param internal sites.
+    :param conditionals: ``"delta"``, ``"normal"`` or ``"mvn"``, or a dict mapping
+        each latent site name to one of them.
+    :param dependencies: ``"linear"`` to infer linear dependencies with
+        :func:`~numpyro.infer.inspect.get_dependencies`, or a dict mapping each
+        latent site name to the earlier latent sites it depends on linearly.
+    :param callable init_loc_fn: A per-site initialization function.
+        See :ref:`init_strategy` section for available functions.
+    :param float init_scale: Initial scale for the standard deviation of each
+        (unconstrained transformed) latent variable.
+    """
+
+    scale_constraint = constraints.softplus_positive
+    scale_tril_constraint = constraints.softplus_lower_cholesky
+
+    def __init__(
+        self,
+        model,
+        *,
+        prefix="auto",
+        conditionals="mvn",
+        dependencies="linear",
+        init_loc_fn=init_to_uniform,
+        init_scale=0.1,
+    ):
+        self.conditionals = conditionals
+        self.dependencies = dependencies
+        self._init_scale = init_scale
+        super().__init__(model, prefix=prefix, init_loc_fn=init_loc_fn)
+
+    def _setup_prototype(self, *args, **kwargs):
+        super()._setup_prototype(*args, **kwargs)
+        self._sites = {}
+        for name, site in self.prototype_trace.items():
+            if site["type"] != "sample" or site["is_observed"]:
+                continue
+            for frame in site["cond_indep_stack"]:
+                if frame.size != self._prototype_frame_full_sizes[frame.name]:
+                    raise ValueError("AutoStructured does not support subsampling.")
+            self._sites[name] = site
+        order = {name: i for i, name in enumerate(self._sites)}
+        if isinstance(self.conditionals, str):
+            self.conditionals = dict.fromkeys(order, self.conditionals)
+        if self.dependencies == "linear":
+            # Use posterior dependency edges, oriented by the order of the model.
+            deps = handlers.block(get_dependencies)(self.model, args, kwargs)
+            deps = deps["posterior_dependencies"]
+            edges = {(u, d) for d in deps for u in deps[d]}
+            self.dependencies = {
+                d: [u for u in list(order)[: order[d]] if edges & {(u, d), (d, u)}]
+                for d in order
+            }
+        for d, upstreams in self.dependencies.items():
+            if any(order.get(u, len(order)) >= order.get(d, -1) for u in upstreams):
+                raise ValueError(f"'{d}' must depend on earlier latent sites.")
+
+    def get_deltas(self, sample_shape=()):
+        """
+        Draws each latent site as a :class:`~numpyro.distributions.Delta` whose
+        ``log_density`` is minus the log Jacobian determinant of the draw.
+        """
+        block_plates = set(self._prototype_frames)
+        perturbations, deltas = {}, {}
+        for name, site in self._sites.items():
+            init_loc = self._init_locs[name]
+            shape, n = jnp.shape(init_loc), jnp.size(init_loc)
+            loc = numpyro.param(f"{name}_{self.prefix}_loc", init_loc.reshape(-1))
+            conditional = self.conditionals[name]
+            if conditional not in ("delta", "normal", "mvn"):
+                raise ValueError(f"Unsupported conditional type: {conditional}")
+            perturbation = jnp.zeros(sample_shape + (n,))
+            if conditional != "delta":
+                perturbation = numpyro.sample(
+                    f"{name}_aux",
+                    dist.Normal(0, 1).expand(sample_shape + (n,)).to_event(1),
+                    infer={"is_auxiliary": True, "block_plates": block_plates},
+                )
+                scale = numpyro.param(
+                    f"{name}_{self.prefix}_scale",
+                    jnp.full(n, self._init_scale),
+                    constraint=self.scale_constraint,
+                )
+                log_det = jnp.log(scale)
+                if conditional == "mvn":
+                    scale_tril = numpyro.param(
+                        f"{name}_{self.prefix}_scale_tril",
+                        jnp.eye(n),
+                        constraint=self.scale_tril_constraint,
+                    )
+                    perturbation = perturbation @ scale_tril.T
+                    log_det = log_det + jnp.log(jnp.diagonal(scale_tril))
+                perturbation = perturbation * scale
+
+            # Shearing by upstream perturbations does not change the Jacobian.
+            for u in self.dependencies.get(name, ()):
+                weight = numpyro.param(
+                    f"{name}_{u}_{self.prefix}_weight",
+                    jnp.zeros((n, jnp.size(self._init_locs[u]))),
+                )
+                perturbation = perturbation + perturbations[u] @ weight.T
+            perturbations[name] = perturbation
+
+            unconstrained = (loc + perturbation).reshape(sample_shape + shape)
+            with helpful_support_errors(site):
+                transform = biject_to(site["fn"].support)
+            value = transform(unconstrained)
+            event_dim = site["fn"].event_dim
+            log_density = 0.0
+            if conditional != "delta":
+                # Keep the batch shape (plates, sample_shape) so it is not broadcast.
+                batch_ndim = jnp.ndim(site["value"]) - event_dim
+                log_abs_det = transform.log_abs_det_jacobian(unconstrained, value)
+                log_density = -sum_rightmost(
+                    log_det.reshape(shape), len(shape) - batch_ndim
+                ) - sum_rightmost(
+                    log_abs_det, jnp.ndim(log_abs_det) - jnp.ndim(value) + event_dim
+                )
+            deltas[name] = dist.Delta(value, log_density, event_dim=event_dim)
+        return deltas
+
+    def __call__(self, *args, **kwargs):
+        if self.prototype_trace is None:
+            self._setup_prototype(*args, **kwargs)
+        deltas = self.get_deltas()
+        plates = self._create_plates(*args, **kwargs)
+        result = {}
+        for name, site in self._sites.items():
+            with ExitStack() as stack:
+                for frame in site["cond_indep_stack"]:
+                    stack.enter_context(plates[frame.name])
+                result[name] = numpyro.sample(name, deltas[name])
+        return result
+
+    def sample_posterior(self, rng_key, params, *args, sample_shape=(), **kwargs):
+        get_deltas = handlers.substitute(
+            handlers.seed(self.get_deltas, rng_key), params
+        )
+        return {name: delta.v for name, delta in get_deltas(sample_shape).items()}
 
 
 def _unravel_dict(x_flat, shape_dict):
