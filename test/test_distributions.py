@@ -5073,6 +5073,14 @@ def test_jax_issue_19885(capfd: pytest.CaptureFixture) -> None:
     _assert_not_jax_issue_19885(capfd, func_with_warning, jnp.ones((20, 100, 100)))
 
 
+def test_multivariate_student_t_independent_batch_samples():
+    # Batch elements must not share draws when df has a smaller batch shape (#2547).
+    d = dist.MultivariateStudentT(np.ones((2, 1)), np.zeros((3, 1)), np.eye(1))
+    samples = np.asarray(d.sample(random.key(0), (20_000,))).reshape((-1, 6))
+    correlation = np.corrcoef(np.log(np.abs(samples)).T)
+    assert_allclose(correlation, np.eye(6), atol=0.04)
+
+
 def test_lowrank_mvn_precision_matrix_square():
     factor = jnp.array([[1.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 2.0]])
     diagonal = jnp.array([1.0, 2.0, 3.0])
