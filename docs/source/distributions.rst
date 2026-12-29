@@ -1377,3 +1377,7 @@ log1mexp
 logdiffexp
 ^^^^^^^^^^
 .. autofunction:: numpyro.distributions.util.logdiffexp
+
+safe_logmatmulexp
+^^^^^^^^^^^^^^^^^
+.. autofunction:: numpyro.distributions.util.safe_logmatmulexp

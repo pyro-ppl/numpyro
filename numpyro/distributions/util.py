@@ -500,6 +500,56 @@ def logmatmulexp(x, y):
     return xy + x_shift + y_shift
 
 
+def safe_logmatmulexp(x: ArrayLike, y: ArrayLike) -> Array:
+    r"""
+    Exact ``log(exp(x) @ exp(y))`` for log-space matrices that may contain
+    ``-inf``, such as the logarithm of probabilities with zeros.
+
+    Each output entry :math:`\log \sum_k \exp(x_{ik} + y_{kj})` is shifted by
+    its own largest term :math:`\max_k (x_{ik} + y_{kj})` before
+    exponentiating, so it cannot underflow. :func:`logmatmulexp` shifts by
+    the row maxima of ``x`` and the column maxima of ``y`` instead, which
+    allows a matrix product but loses an entry whose terms all lie more than
+    about 87 nats (in float32) below that shift, as happens when zero
+    probabilities meet distant values, and returns ``nan`` for an all
+    ``-inf`` row of ``x`` or column of ``y``.
+
+    An entry without a finite term is ``-inf``, with a zero rather than
+    ``nan`` gradient. The price is an intermediate array of shape
+    ``(..., n, k, m)``; :func:`logmatmulexp` is cheaper for large matrices
+    without ``-inf`` entries.
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax.numpy as jnp
+        >>> from numpyro.distributions.util import safe_logmatmulexp
+        >>> probs = jnp.array([[0.5, 0.5], [0.0, 1.0]])
+        >>> two_steps = safe_logmatmulexp(jnp.log(probs), jnp.log(probs))
+        >>> jnp.allclose(jnp.exp(two_steps), probs @ probs)
+        Array(True, dtype=bool)
+
+    :param ArrayLike x: log-space matrices of shape ``(..., n, k)``.
+    :param ArrayLike y: log-space matrices of shape ``(..., k, m)``; their
+        batch dimensions broadcast with those of ``x``.
+    :return: ``log(exp(x) @ exp(y))`` of shape ``(..., n, m)``.
+    :rtype: Array
+    """
+    x = jnp.asarray(x)
+    y = jnp.asarray(y)
+    xy = x[..., :, :, None] + y[..., None, :, :]
+    # Clamp so that an entry whose terms are all -inf does not give -inf - (-inf).
+    shift = lax.stop_gradient(jnp.maximum(xy.max(-2), jnp.finfo(xy.dtype).min))
+    total = jnp.exp(xy - shift[..., :, None, :]).sum(-2)
+    # Double where: the gradient of log at 0 is inf, which would turn a zero
+    # cotangent into nan.
+    positive = total > 0
+    return (
+        jnp.where(positive, jnp.log(jnp.where(positive, total, 1.0)), -jnp.inf) + shift
+    )
+
+
 @jax.custom_jvp
 def log1mexp(x: ArrayLike) -> Array:
     """

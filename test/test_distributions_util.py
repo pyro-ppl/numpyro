@@ -33,6 +33,7 @@ from numpyro.distributions.util import (
     promote_shapes,
     relative_jitter,
     safe_cholesky,
+    safe_logmatmulexp,
     safe_normalize,
     vec_to_tril_matrix,
     von_mises_centered,
@@ -500,6 +501,20 @@ def test_no_tracer_leak_at_lazy_property_sample(my_dist):
     jit_sample = jax.jit(my_dist.sample)
     with jax.check_tracer_leaks():
         jit_sample(jax.random.key(5))
+
+
+def test_safe_logmatmulexp_is_exact_with_zeros_and_distant_terms():
+    # Entry (0, 0) has two terms, each 200 nats below the row maximum of x
+    # plus the column maximum of y; x has an all -inf row and y an all -inf
+    # column, as log-probabilities with zeros do.
+    x = jnp.array([[0.0, -200.0], [-jnp.inf, -jnp.inf]])
+    y = jnp.array([[-200.0, -jnp.inf], [0.0, -jnp.inf]])
+    expected = jnp.array([[-200.0 + jnp.log(2.0), -jnp.inf], [-jnp.inf, -jnp.inf]])
+    assert_allclose(safe_logmatmulexp(x, y), expected, rtol=1e-6)
+    # Only entry (0, 0) is finite; its gradient splits evenly over its two
+    # terms and the -inf entries contribute zeros, not nan.
+    grad = jax.grad(lambda x: jax.nn.logsumexp(safe_logmatmulexp(x, y)))(x)
+    assert_allclose(grad, jnp.array([[0.5, 0.5], [0.0, 0.0]]))
 
 
 def test_safe_cholesky_is_exact_when_cholesky_succeeds():

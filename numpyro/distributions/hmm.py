@@ -41,6 +41,7 @@ from numpyro.distributions.distribution import (
 from numpyro.distributions.transforms import Transform
 from numpyro.distributions.util import (
     promote_to_inexact,
+    safe_logmatmulexp,
     tri_logabsdet,
     validate_sample,
 )
@@ -158,29 +159,6 @@ def _broadcast_time(
     return batch_shape, time, num_steps
 
 
-def _logmatmulexp(x: Array, y: Array) -> Array:
-    """
-    ``log(exp(x) @ exp(y))`` for log-probability matrices that may hold ``-inf``.
-
-    :func:`~numpyro.distributions.util.logmatmulexp` shifts by the row maxima
-    of ``x`` and the column maxima of ``y``, so an entry whose terms all lie
-    more than about 87 nats (float32) below that shift underflows; this
-    happens with zero transition probabilities. Here each entry is shifted by
-    its own largest term, at the cost of an ``(..., n, k, m)`` intermediate.
-    An entry without a positive term is ``-inf`` with a zero gradient.
-    """
-    xy = x[..., :, :, None] + y[..., None, :, :]
-    # Clamp so that an entry whose terms are all -inf does not give -inf - (-inf).
-    shift = lax.stop_gradient(jnp.maximum(xy.max(-2), jnp.finfo(xy.dtype).min))
-    total = jnp.exp(xy - shift[..., :, None, :]).sum(-2)
-    # Double where: the gradient of log at 0 is inf, which would turn a zero
-    # cotangent into nan.
-    positive = total > 0
-    return (
-        jnp.where(positive, jnp.log(jnp.where(positive, total, 1.0)), -jnp.inf) + shift
-    )
-
-
 def _sequential_logmatmulexp(logits: Array) -> Array:
     """
     Log of the time-ordered product of matrices given in log space.
@@ -188,13 +166,13 @@ def _sequential_logmatmulexp(logits: Array) -> Array:
     :param Array logits: shape ``(..., num_steps, n, n)`` with time on axis -3.
     :return: ``log(exp(logits[..., 0, :, :]) @ ... @ exp(logits[..., -1, :, :]))``
         of shape ``(..., n, n)``, computed with ``ceil(log2(num_steps))``
-        batched :func:`_logmatmulexp` calls.
+        batched :func:`~numpyro.distributions.util.safe_logmatmulexp` calls.
     :rtype: Array
     """
     while logits.shape[-3] > 1:
         time = logits.shape[-3]
         even = time // 2 * 2
-        contracted = _logmatmulexp(
+        contracted = safe_logmatmulexp(
             logits[..., 0:even:2, :, :], logits[..., 1:even:2, :, :]
         )
         if time > even:
@@ -740,7 +718,7 @@ class DiscreteHMM(Distribution):
         if self.sequential:
 
             def step(alpha: Array, m: Array) -> tuple[Array, Array]:
-                alpha = _logmatmulexp(alpha, m)
+                alpha = safe_logmatmulexp(alpha, m)
                 # Renormalize so that float32 rounding does not grow with
                 # |alpha| over long series; the shift is added back below.
                 shift = lax.stop_gradient(
@@ -757,7 +735,7 @@ class DiscreteHMM(Distribution):
             alpha, shifts = lax.scan(step, alpha, jnp.moveaxis(logp, -3, 0))
             alpha = alpha + shifts.sum(0)
         else:
-            alpha = _logmatmulexp(
+            alpha = safe_logmatmulexp(
                 self.initial_logits[..., None, :], _sequential_logmatmulexp(logp)
             )
         return alpha[..., 0, :]
