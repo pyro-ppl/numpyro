@@ -44,6 +44,7 @@ from jax.scipy.special import (
     expit,
     gammainc,
     gammaln,
+    log_ndtr,
     logit,
     multigammaln,
     ndtr,
@@ -4473,6 +4474,245 @@ def RelaxedBernoulli(
     elif logits is None:
         raise ValueError("One of `probs` or `logits` must be specified.")
     return RelaxedBernoulliLogits(temperature, logits, validate_args=validate_args)
+
+
+class SkewMultivariateNormal(Distribution):
+    r"""Multivariate skew-normal distribution on :math:`\mathbb{R}^d` [1, 2] with
+    location :math:`\xi`, positive definite scale matrix
+    :math:`\Omega = L L^\top`, given by its lower Cholesky factor
+    :attr:`scale_tril`, and skewness (slant) vector
+    :math:`\alpha \in \mathbb{R}^d`.
+
+    The Probability Density Function (PDF) is:
+
+    .. math::
+        f(x ; \xi, \Omega, \alpha) =
+        2 \, \phi_d(x ; \xi, \Omega) \,
+        \Phi\left(\alpha^\top \omega^{-1} (x - \xi)\right),
+        \quad x \in \mathbb{R}^d
+
+    where :math:`\phi_d(\cdot ; \xi, \Omega)` is the density of
+    :class:`MultivariateNormal`, :math:`\Phi` is the standard normal cumulative
+    distribution function and
+    :math:`\omega = \mathrm{diag}(\sqrt{\Omega_{11}}, \ldots, \sqrt{\Omega_{dd}})`.
+    Setting :math:`\alpha = 0` recovers :class:`MultivariateNormal`, and
+    :math:`d = 1` gives the univariate skew-normal distribution.
+
+    The moments and the sampler are expressed through the whitened skewness
+
+    .. math::
+        \lambda = L^\top \omega^{-1} \alpha, \quad
+        r = \sqrt{1 + \lambda^\top \lambda}.
+
+    .. note:: :math:`\xi` and :math:`\Omega` are not the mean and the covariance
+        unless :math:`\alpha = 0`; see :attr:`mean` and
+        :attr:`covariance_matrix`. The entries of :math:`\alpha` are not the
+        skewness coefficients (standardized third moments) of the marginals.
+
+    **References:**
+
+    1. *The multivariate skew-normal distribution*,
+       A. Azzalini and A. Dalla Valle (1996), Biometrika 83(4), 715-726.
+       https://doi.org/10.1093/biomet/83.4.715
+    2. *Statistical applications of the multivariate skew normal distribution*,
+       A. Azzalini and A. Capitanio (1999), Journal of the Royal Statistical
+       Society: Series B 61(3), 579-602.
+       https://doi.org/10.1111/1467-9868.00194
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax.numpy as jnp
+        >>> from numpyro.distributions import SkewMultivariateNormal
+        >>> d = SkewMultivariateNormal(
+        ...     loc=jnp.zeros(2),
+        ...     scale_tril=jnp.array([[1.0, 0.0], [0.5, 1.0]]),
+        ...     skewness=jnp.array([4.0, -1.0]),
+        ... )
+        >>> d.log_prob(jnp.ones((5, 2))).shape
+        (5,)
+    """
+
+    arg_constraints = {
+        "loc": constraints.real_vector,
+        "scale_tril": constraints.lower_cholesky,
+        "skewness": constraints.real_vector,
+    }
+    support = constraints.real_vector
+    reparametrized_params = ["loc", "scale_tril", "skewness"]
+
+    def __init__(
+        self,
+        loc: ArrayLike = 0.0,
+        scale_tril: Optional[ArrayLike] = None,
+        skewness: Optional[ArrayLike] = None,
+        *,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        r"""
+        :param loc: Location vector :math:`\xi`. A scalar is promoted to a vector
+            of length 1. Defaults to ``0.0``.
+        :param scale_tril: Lower Cholesky factor :math:`L` of the scale matrix
+            :math:`\Omega` (required).
+        :param skewness: Skewness vector :math:`\alpha` (required).
+        :param validate_args: If True, enforce domain constraints during
+            initialization.
+        """
+        assert scale_tril is not None
+        assert skewness is not None
+        if jnp.ndim(loc) == 0:
+            (loc,) = promote_shapes(loc, shape=(1,))
+        batch_shape = lax.broadcast_shapes(
+            jnp.shape(loc)[:-1], jnp.shape(scale_tril)[:-2], jnp.shape(skewness)[:-1]
+        )
+        event_shape = jnp.shape(scale_tril)[-1:]
+        assert jnp.shape(skewness)[-1:] == event_shape
+        (self.loc,) = promote_shapes(loc, shape=batch_shape + jnp.shape(loc)[-1:])
+        (self.scale_tril,) = promote_shapes(
+            scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
+        )
+        (self.skewness,) = promote_shapes(
+            skewness, shape=batch_shape + jnp.shape(skewness)[-1:]
+        )
+        super(SkewMultivariateNormal, self).__init__(
+            batch_shape=batch_shape,
+            event_shape=event_shape,
+            validate_args=validate_args,
+        )
+
+    def _scaled_skewness(self) -> Array:
+        r"""Skewness in the units of the data, :math:`\omega^{-1} \alpha`."""
+        return self.skewness / jnp.sqrt(jnp.sum(jnp.square(self.scale_tril), axis=-1))
+
+    def _whitened_skewness(self) -> tuple[Array, Array]:
+        r"""The pair :math:`(\lambda, r)`, where :math:`r` keeps a trailing
+        dimension of size 1."""
+        lam = jnp.einsum("...ji,...j->...i", self.scale_tril, self._scaled_skewness())
+        r = jnp.sqrt(1.0 + jnp.sum(jnp.square(lam), axis=-1, keepdims=True))
+        return lam, r
+
+    def _mean_shift(self) -> Array:
+        r"""Offset of the mean from :attr:`loc`,
+        :math:`\sqrt{2 / \pi} \, L \lambda / r`."""
+        lam, r = self._whitened_skewness()
+        return jnp.sqrt(2 / jnp.pi) * _batch_mv(jnp.asarray(self.scale_tril), lam / r)
+
+    def sample(
+        self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
+    ) -> Array:
+        r"""Draw samples via the reparameterization
+
+        .. math::
+            X = \xi + L \left(\frac{\lambda}{r} |U_0| +
+            \left(I_d - \frac{\lambda \lambda^\top}{r (1 + r)}\right) U_1\right)
+
+        with independent :math:`U_0 \sim \mathrm{Normal}(0, 1)` and
+        :math:`U_1 \sim \mathrm{Normal}(0, I_d)`. The matrix applied to
+        :math:`U_1` is the symmetric square root of
+        :math:`I_d - \lambda \lambda^\top / r^2`, so no additional Cholesky
+        factorization is needed and the map is smooth at :math:`\alpha = 0`.
+
+        :param key: A JAX PRNG key.
+        :param sample_shape: Sample dimensions to prepend to the batch shape.
+        :return: Samples from the multivariate skew-normal distribution.
+        """
+        assert is_prng_key(key)
+        assert key is not None
+        key_skew, key_normal = random.split(key)
+        shape = sample_shape + self.batch_shape
+        u0 = jnp.abs(random.normal(key_skew, shape=shape + (1,)))
+        u1 = random.normal(key_normal, shape=shape + self.event_shape)
+        lam, r = self._whitened_skewness()
+        # Dividing by r first keeps every factor bounded for large skewness.
+        direction = lam / r
+        projection = jnp.sum(direction * u1, axis=-1, keepdims=True)
+        z = u1 + direction * (u0 - projection * (r / (1.0 + r)))
+        return self.loc + _batch_mv(jnp.asarray(self.scale_tril), z)
+
+    @validate_sample
+    def log_prob(self, value: ArrayLike) -> Array:
+        r"""Evaluate the log probability density function at ``value``:
+
+        .. math::
+            \ln f(x ; \xi, \Omega, \alpha) =
+            \ln 2 + \ln \phi_d(x ; \xi, \Omega)
+            + \ln \Phi\left(\alpha^\top \omega^{-1} (x - \xi)\right)
+
+        The last term is evaluated with :func:`~jax.scipy.special.log_ndtr`, so
+        the density and its gradients stay finite where :math:`\Phi` underflows.
+
+        :param value: Point :math:`x \in \mathbb{R}^d` at which to evaluate the
+            log PDF.
+        :return: Log probability density evaluated under the multivariate
+            skew-normal distribution.
+        """
+        diff = value - self.loc
+        # `_batch_mahalanobis` needs `diff` to carry the batch shape of `scale_tril`
+        # (#2412). `batch_shape` is static, so it is stale under `vmap`.
+        diff = jnp.broadcast_to(
+            diff,
+            lax.broadcast_shapes(jnp.shape(diff), jnp.shape(self.scale_tril)[:-1]),
+        )
+        M = _batch_mahalanobis(self.scale_tril, diff)
+        normalize_term = tri_logabsdet(self.scale_tril) + 0.5 * self.event_shape[
+            0
+        ] * jnp.log(2 * jnp.pi)
+        skew_term = log_ndtr(jnp.sum(self._scaled_skewness() * diff, axis=-1))
+        return jnp.log(2.0) - 0.5 * M - normalize_term + skew_term
+
+    @property
+    def covariance_matrix(self) -> Array:
+        r"""Covariance matrix of the multivariate skew-normal distribution:
+
+        .. math::
+            \mathrm{Cov}(X) = \Omega - \frac{2}{\pi r^2}
+            (L \lambda) (L \lambda)^\top
+
+        Note this is *not* the scale matrix :math:`\Omega = L L^\top`.
+        """
+        shift = self._mean_shift()
+        scale_matrix = jnp.matmul(
+            self.scale_tril, jnp.swapaxes(self.scale_tril, -1, -2)
+        )
+        return jnp.broadcast_to(
+            scale_matrix - shift[..., :, None] * shift[..., None, :],
+            self.batch_shape + self.event_shape + self.event_shape,
+        )
+
+    @property
+    def mean(self) -> Array:
+        r"""Mean of the multivariate skew-normal distribution:
+
+        .. math::
+            \mathbb{E}[X] = \xi + \sqrt{\frac{2}{\pi}} \, \frac{L \lambda}{r}
+        """
+        return jnp.broadcast_to(self.loc + self._mean_shift(), self.shape())
+
+    @property
+    def variance(self) -> Array:
+        r"""Variance (diagonal of :attr:`covariance_matrix`) of the multivariate
+        skew-normal distribution:
+
+        .. math::
+            \mathrm{Var}(X_i) = \Omega_{ii} -
+            \frac{2}{\pi r^2} (L \lambda)_i^2
+        """
+        return jnp.broadcast_to(
+            jnp.sum(jnp.square(self.scale_tril), axis=-1)
+            - jnp.square(self._mean_shift()),
+            self.shape(),
+        )
+
+    @classmethod
+    def infer_shapes(cls, loc, scale_tril, skewness):
+        r"""Infer the batch and event shapes from the shapes of the arguments.
+
+        :return: A tuple ``(batch_shape, event_shape)``.
+        """
+        event_shape = (scale_tril[-1],)
+        batch_shape = lax.broadcast_shapes(loc[:-1], scale_tril[:-2], skewness[:-1])
+        return batch_shape, event_shape
 
 
 class SoftLaplace(Distribution):
