@@ -9,6 +9,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
+import jax
 from jax import random
 import jax.numpy as jnp
 
@@ -33,6 +34,7 @@ from numpyro.infer.util import (
     compute_log_probs,
     constrain_fn,
     find_valid_initial_params,
+    init_params_from_values,
     initialize_model,
     log_density,
     log_likelihood,
@@ -986,3 +988,83 @@ def test_predictive_empty_batch(parallel, batch_shape):
     samples = {"m": jnp.zeros(batch_shape)}
     pred = Predictive(model, samples, parallel=parallel)(random.key(0))
     assert pred["y"].shape == batch_shape
+
+
+def _multi_chain_init_model(y=None):
+    scale = numpyro.sample("scale", dist.HalfNormal(5.0))
+    # the support of this site depends on another site
+    upper = numpyro.sample("upper", dist.Uniform(0.0, scale))
+    with numpyro.plate("N", 2):
+        x = numpyro.sample("x", dist.Normal(upper, scale))
+    numpyro.deterministic("total", x.sum())
+    numpyro.sample("obs", dist.Normal(x.sum(), 1.0), obs=y)
+
+
+@pytest.mark.parametrize("num_chains", [1, 3])
+def test_init_params_from_values(num_chains):
+    batch = () if num_chains == 1 else (num_chains,)
+    rng = np.random.default_rng(0)
+    scale = rng.uniform(1.0, 2.0, size=batch)
+    values = {"scale": scale, "x": rng.normal(size=batch + (2,))}
+    z = init_params_from_values(
+        random.key(0),
+        _multi_chain_init_model,
+        values,
+        num_chains=num_chains,
+        model_args=(1.0,),
+    )
+    assert {k: v.shape for k, v in z.items()} == {
+        "scale": batch,
+        "upper": batch,
+        "x": batch + (2,),
+    }
+
+    constrain = partial(constrain_fn, _multi_chain_init_model, (1.0,), {})
+    actual = constrain(z) if num_chains == 1 else jax.vmap(constrain)(z)
+    assert_allclose(actual["scale"], values["scale"], rtol=1e-5)
+    assert_allclose(actual["x"], values["x"], rtol=1e-5)
+    assert np.all((actual["upper"] > 0) & (actual["upper"] < scale))
+    if num_chains > 1:
+        # the site without a value has an independent draw for each chain
+        assert len(np.unique(z["upper"])) == num_chains
+
+
+@pytest.mark.parametrize(
+    "values, match",
+    [
+        ({"scale": np.ones(2)}, "leading dimension must be `num_chains` = 3"),
+        ({"scale": np.ones((3, 1))}, r"'scale' has shape \(1,\) per chain"),
+        ({"scael": np.ones(3)}, "scael.*not continuous latent sites"),
+    ],
+)
+def test_init_params_from_values_errors(values, match):
+    with pytest.raises(ValueError, match=match):
+        init_params_from_values(
+            random.key(0),
+            _multi_chain_init_model,
+            values,
+            num_chains=3,
+            model_args=(1.0,),
+        )
+
+
+def test_init_params_from_values_invalid_chain():
+    # the invalid value is an invalid parameter of another site
+    values = {"scale": np.array([1.0, -1.0, 2.0])}
+    with pytest.raises(RuntimeError, match="for chain 1.*invalid scale parameter"):
+        init_params_from_values(
+            random.key(0),
+            _multi_chain_init_model,
+            values,
+            num_chains=3,
+            model_args=(1.0,),
+        )
+
+    # the potential energy is finite at x = 0, but its gradient is NaN
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.factor("f", -jnp.sqrt(x**2))
+
+    values = {"x": np.array([1.0, 0.0])}
+    with pytest.raises(RuntimeError, match="for chain 1"):
+        init_params_from_values(random.key(0), model, values, num_chains=2)

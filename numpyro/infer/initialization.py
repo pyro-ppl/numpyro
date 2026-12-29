@@ -163,6 +163,9 @@ def init_to_value(site=None, values={}):
     :func:`init_to_uniform` strategy for sites which do not appear in `values`.
     A value is broadcast to the shape of its site if possible.
 
+    .. note:: In MCMC, all chains start from the same `values`. To use different values for
+        each chain, see :func:`~numpyro.infer.util.init_params_from_values`.
+
     :param dict values: dictionary of initial values keyed by site name.
     """
     if site is None:

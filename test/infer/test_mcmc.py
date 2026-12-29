@@ -21,7 +21,7 @@ from numpyro.infer import AIES, ESS, HMC, MCMC, NUTS, SA, BarkerMH, init_to_valu
 from numpyro.infer.hmc import hmc
 from numpyro.infer.reparam import TransformReparam
 from numpyro.infer.sa import _get_proposal_loc_and_scale, _numpy_delete
-from numpyro.infer.util import initialize_model
+from numpyro.infer.util import init_params_from_values, initialize_model
 from numpyro.util import fori_collect, is_prng_key
 
 
@@ -1474,3 +1474,22 @@ def test_empty_summary():
     mcmc.run(random.key(0))
 
     mcmc.print_summary()
+
+
+def test_barker_chains_start_at_init_params():
+    def model():
+        numpyro.sample("x", dist.HalfNormal(1.0))
+
+    x = np.array([0.5, 2.0])
+    init_params = init_params_from_values(random.key(0), model, {"x": x}, num_chains=2)
+    mcmc = MCMC(
+        BarkerMH(model, step_size=1e-6, adapt_step_size=False),
+        num_warmup=0,
+        num_samples=1,
+        num_chains=2,
+        chain_method="sequential",
+        progress_bar=False,
+    )
+    mcmc.run(random.key(1), init_params=init_params)
+    samples = mcmc.get_samples(group_by_chain=True)["x"]
+    assert_allclose(samples[:, 0], x, rtol=1e-2)

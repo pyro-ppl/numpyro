@@ -706,6 +706,9 @@ class MCMC(object):
             with the input type to `potential_fn` provided to the kernel. If the kernel is
             instantiated by a numpyro model, the initial parameters here correspond to latent
             values in unconstrained space.
+            For multi-chains, each parameter must have a leading dimension of size `num_chains`.
+            Use :func:`~numpyro.infer.util.init_params_from_values` to obtain these from
+            values in constrained space.
         :param kwargs: Keyword arguments to be provided to the :meth:`numpyro.infer.mcmc.MCMCKernel.init`
             method. These are typically the keyword arguments needed by the `model`.
         """
@@ -742,6 +745,9 @@ class MCMC(object):
             with the input type to `potential_fn` provided to the kernel. If the kernel is
             instantiated by a numpyro model, the initial parameters here correspond to latent
             values in unconstrained space.
+            For multi-chains, each parameter must have a leading dimension of size `num_chains`.
+            Use :func:`~numpyro.infer.util.init_params_from_values` to obtain these from
+            values in constrained space.
         :param kwargs: Keyword arguments to be provided to the :meth:`numpyro.infer.mcmc.MCMCKernel.init`
             method. These are typically the keyword arguments needed by the `model`.
 

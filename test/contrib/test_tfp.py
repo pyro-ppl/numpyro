@@ -327,6 +327,17 @@ def test_kl_normal_normal(shape):
     assert_allclose(actual, expected, rtol=0.05)
 
 
+def test_kernel_uses_init_params_with_model():
+    from numpyro.contrib.tfp.mcmc import RandomWalkMetropolis
+
+    def model():
+        numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    init_params = {"x": jnp.array(3.0)}
+    state = RandomWalkMetropolis(model).init(random.key(0), 0, init_params)
+    assert_allclose(state.z["x"], 3.0)
+
+
 @pytest.mark.parametrize("use_model", [False, True])
 def test_vectorized_chains_multiple_runs(use_model):
     from numpyro.contrib.tfp.mcmc import RandomWalkMetropolis
