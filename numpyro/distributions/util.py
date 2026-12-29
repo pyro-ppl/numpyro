@@ -594,7 +594,9 @@ def studentt_log_cdf(df: ArrayLike, value: ArrayLike) -> Array:
         \int_0^\infty \frac{e^{-v}}
         {\sqrt{t^2 + \nu (1 - e^{-2 v / \nu})}} dv,
 
-    which is evaluated with Gauss-Laguerre quadrature.
+    which is evaluated with Gauss-Laguerre quadrature. The numbers of nodes keep
+    the relative error around 1e-9 in double precision and at rounding level in
+    single precision.
 
     :param ArrayLike df: degrees of freedom, at least 1.
     :param ArrayLike value: points at which to evaluate the function.
@@ -616,12 +618,12 @@ def studentt_log_cdf(df: ArrayLike, value: ArrayLike) -> Array:
     tail = jnp.where(is_central, split, jnp.abs(value))
     df_ = df[..., None]
 
-    x, w = np.polynomial.legendre.leggauss(24)
+    x, w = np.polynomial.legendre.leggauss(16)
     x, w = jnp.asarray(0.5 * (x + 1), dtype), jnp.asarray(0.5 * w, dtype)
     pdf = jnp.exp(log_pdf(log_normalizer[..., None], df_, central * x))
     central_cdf = 0.5 + jnp.sum(central * w * pdf, axis=-1)
 
-    v, w = np.polynomial.laguerre.laggauss(48)
+    v, w = np.polynomial.laguerre.laggauss(32)
     v, w = jnp.asarray(v, dtype), jnp.asarray(w, dtype)
     integral = jnp.sum(
         w / jnp.sqrt(jnp.square(tail[..., None]) - df_ * jnp.expm1(-2 * v / df_)),
