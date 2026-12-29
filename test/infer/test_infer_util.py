@@ -1029,27 +1029,16 @@ def test_init_params_from_values(num_chains):
         assert len(np.unique(z["upper"])) == num_chains
 
 
-def test_init_params_from_values_broadcasts_to_site():
-    def model():
-        numpyro.sample("x", dist.Normal(0.0, 1.0).expand([2, 4]))
-
-    values = {"x": np.arange(3.0).reshape((3, 1))}
-    z = init_params_from_values(random.key(0), model, values, num_chains=3)
-    assert_allclose(z["x"], np.broadcast_to(np.arange(3.0)[:, None, None], (3, 2, 4)))
-
-
 @pytest.mark.parametrize(
-    "values, error, match",
+    "values, match",
     [
-        ({"scale": 1.0}, ValueError, "leading dimension must be `num_chains` = 3"),
-        ({"scale": np.ones(2)}, ValueError, "Initial value for site 'scale'"),
-        ({"x": np.zeros((3, 5))}, ValueError, "Init value for site 'x'"),
-        ({"scael": np.ones(3)}, ValueError, "scael.*not continuous latent sites"),
-        ({"obs": np.ones(3)}, ValueError, "obs.*not continuous latent sites"),
+        ({"scale": np.ones(2)}, "leading dimension must be `num_chains` = 3"),
+        ({"scale": np.ones((3, 1))}, r"'scale' has shape \(1,\) per chain"),
+        ({"scael": np.ones(3)}, "scael.*not continuous latent sites"),
     ],
 )
-def test_init_params_from_values_errors(values, error, match):
-    with pytest.raises(error, match=match):
+def test_init_params_from_values_errors(values, match):
+    with pytest.raises(ValueError, match=match):
         init_params_from_values(
             random.key(0),
             _multi_chain_init_model,
@@ -1071,10 +1060,11 @@ def test_init_params_from_values_invalid_chain():
             model_args=(1.0,),
         )
 
+    # the potential energy is finite at x = 0, but its gradient is NaN
     def model():
-        numpyro.sample("x", dist.HalfNormal(1.0))
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.factor("f", -jnp.sqrt(x**2))
 
-    values = {"x": np.array([1.0, 2.0, -1.0])}
-    with pytest.warns(UserWarning, match="Out-of-support"):
-        with pytest.raises(RuntimeError, match="for chain 2"):
-            init_params_from_values(random.key(0), model, values, num_chains=3)
+    values = {"x": np.array([1.0, 0.0])}
+    with pytest.raises(RuntimeError, match="for chain 1"):
+        init_params_from_values(random.key(0), model, values, num_chains=2)

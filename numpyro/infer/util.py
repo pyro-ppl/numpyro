@@ -1022,6 +1022,18 @@ def init_params_from_values(
         ... )
         >>> mcmc.run(jax.random.key(1), y, init_params=init_params)
 
+    .. note:: Kernels also run their own search for valid initial values, even if
+        `init_params` is given. If that search fails with "Cannot find valid initial
+        parameters", pass one valid point to the kernel as well, with
+        ``init_strategy=init_to_value(values=...)``. The chains still start from
+        `init_params`.
+
+    .. note:: The returned values are unconstrained for every site, but sites that are
+        updated by a custom Gibbs function (`gibbs_sites` of
+        :class:`~numpyro.infer.hmc_gibbs.HMCGibbs`, or a
+        :class:`~numpyro.infer.gibbs.CustomGibbs` block) need constrained values.
+        Replace the entries of those sites in the result with the constrained values.
+
     :param jax.random.key rng_key: random number generator seed, used for the sites that
         do not appear in `values`.
     :param model: Python callable containing Pyro primitives. If the kernel is given a
@@ -1051,7 +1063,7 @@ def init_params_from_values(
 
     def init_chain(chain):
         chain_key, chain_values = chain
-        return initialize_model(
+        info = initialize_model(
             chain_key,
             model,
             init_strategy=init_to_value(values=chain_values),
@@ -1059,7 +1071,18 @@ def init_params_from_values(
             model_kwargs=model_kwargs,
             forward_mode_differentiation=forward_mode_differentiation,
             validate_grad=validate_grad,
-        ).param_info
+        )
+        # Extra dimensions on the left pass the check in `initialize_model`, which
+        # allows them for `scan` sites. For other sites they would change the model.
+        for name in sorted(chain_values.keys() & info.param_info.z.keys()):
+            site = info.model_trace[name]
+            if jnp.shape(site["value"]) != _value_shape(site):
+                raise ValueError(
+                    f"Initial value for site '{name}' has shape"
+                    f" {jnp.shape(chain_values[name])} per chain, but the site has"
+                    f" shape {_value_shape(site)}."
+                )
+        return info.param_info
 
     if num_chains == 1:
         params = init_chain((rng_key, values)).z

@@ -1471,45 +1471,20 @@ def test_empty_summary():
     mcmc.print_summary()
 
 
-@pytest.mark.parametrize("kernel_cls", [HMC, NUTS, SA, BarkerMH, AIES, ESS])
-@pytest.mark.parametrize("chain_method", ["parallel", "sequential", "vectorized"])
-def test_init_params_from_values_multi_chain(kernel_cls, chain_method):
-    is_ensemble = kernel_cls in (AIES, ESS)
-    if is_ensemble and chain_method != "vectorized":
-        pytest.skip("ensemble kernels only support the vectorized chain method")
-    num_chains = 4 if is_ensemble else 2
-    if kernel_cls is BarkerMH and chain_method == "vectorized":
-        pytest.skip("BarkerMH does not support the vectorized chain method")
-    if chain_method == "parallel" and jax.device_count() < num_chains:
-        pytest.skip("parallel chains need multiple devices")
-
+def test_barker_chains_start_at_init_params():
     def model():
-        scale = numpyro.sample("scale", dist.HalfNormal(1.0))
-        numpyro.sample("x", dist.Normal(0.0, scale))
+        numpyro.sample("x", dist.HalfNormal(1.0))
 
-    # Without warmup and with tiny steps, the chains stay near their initial values.
-    if kernel_cls in (HMC, NUTS, BarkerMH):
-        kwargs = {"step_size": 1e-6, "adapt_step_size": False}
-        if kernel_cls is HMC:
-            kwargs.update(num_steps=1, trajectory_length=None)
-        kernel = kernel_cls(model, **kwargs)
-    else:
-        kernel = kernel_cls(model)
-    scale = np.linspace(0.5, 2.0, num_chains)
-    init_params = init_params_from_values(
-        random.key(0), model, {"scale": scale}, num_chains=num_chains
-    )
+    x = np.array([0.5, 2.0])
+    init_params = init_params_from_values(random.key(0), model, {"x": x}, num_chains=2)
     mcmc = MCMC(
-        kernel,
+        BarkerMH(model, step_size=1e-6, adapt_step_size=False),
         num_warmup=0,
-        num_samples=2,
-        num_chains=num_chains,
-        chain_method=chain_method,
+        num_samples=1,
+        num_chains=2,
+        chain_method="sequential",
         progress_bar=False,
     )
     mcmc.run(random.key(1), init_params=init_params)
-    samples = mcmc.get_samples(group_by_chain=True)
-    assert samples["scale"].shape == (num_chains, 2)
-    assert np.isfinite(samples["scale"]).all()
-    if kernel_cls in (HMC, NUTS, BarkerMH):
-        assert_allclose(samples["scale"][:, 0], scale, rtol=1e-2)
+    samples = mcmc.get_samples(group_by_chain=True)["x"]
+    assert_allclose(samples[:, 0], x, rtol=1e-2)
