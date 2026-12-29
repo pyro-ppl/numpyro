@@ -15,7 +15,7 @@ import jax
 from jax import Array, jit, lax, random, vmap
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
-from jax.scipy.special import digamma
+from jax.scipy.special import betaln, digamma
 from jax.typing import ArrayLike
 
 from numpyro.util import not_jax_tracer
@@ -576,6 +576,68 @@ def betainc(a, b, x):
         jnp.array(a, dtype=dtype),
         jnp.array(b, dtype=dtype),
         jnp.array(x, dtype=dtype),
+    )
+
+
+def studentt_log_cdf(df: ArrayLike, value: ArrayLike) -> Array:
+    r"""
+    Log of the cumulative distribution function of the standard Student's
+    t-distribution, differentiable in both arguments.
+
+    The logarithm is never taken of an underflowed probability. Around the origin
+    the density is integrated from ``0`` to ``value`` with Gauss-Legendre
+    quadrature. For :math:`t = |value| > 2`, substituting
+    :math:`\nu + s^2 = (\nu + t^2) e^{2 v / \nu}` in the tail integral gives
+
+    .. math::
+        \int_t^\infty f(s) ds = f(t) \left(1 + \frac{t^2}{\nu}\right)
+        \int_0^\infty \frac{e^{-v}}
+        {\sqrt{t^2 + \nu (1 - e^{-2 v / \nu})}} dv,
+
+    which is evaluated with Gauss-Laguerre quadrature. The numbers of nodes keep
+    the relative error around 1e-9 in double precision and at rounding level in
+    single precision.
+
+    :param ArrayLike df: degrees of freedom, at least 1.
+    :param ArrayLike value: points at which to evaluate the function.
+    :return: log cumulative probabilities.
+    :rtype: Array
+    """
+    df = jnp.asarray(promote_to_inexact(df))
+    value = jnp.asarray(promote_to_inexact(value))
+    dtype = jnp.result_type(df, value)
+    split = 2.0
+    log_normalizer = -betaln(0.5 * df, 0.5) - 0.5 * jnp.log(df)
+
+    def log_pdf(log_normalizer, df, t):
+        return log_normalizer - 0.5 * (df + 1) * jnp.log1p(jnp.square(t) / df)
+
+    # `where` rather than `clip`, whose gradient is halved at the boundaries.
+    is_central = jnp.abs(value) <= split
+    central = jnp.where(is_central, value, 0.0)[..., None]
+    tail = jnp.where(is_central, split, jnp.abs(value))
+    df_ = df[..., None]
+
+    x, w = np.polynomial.legendre.leggauss(16)
+    x, w = jnp.asarray(0.5 * (x + 1), dtype), jnp.asarray(0.5 * w, dtype)
+    pdf = jnp.exp(log_pdf(log_normalizer[..., None], df_, central * x))
+    central_cdf = 0.5 + jnp.sum(central * w * pdf, axis=-1)
+
+    v, w = np.polynomial.laguerre.laggauss(32)
+    v, w = jnp.asarray(v, dtype), jnp.asarray(w, dtype)
+    integral = jnp.sum(
+        w / jnp.sqrt(jnp.square(tail[..., None]) - df_ * jnp.expm1(-2 * v / df_)),
+        axis=-1,
+    )
+    log_tail = (
+        log_pdf(log_normalizer, df, tail)
+        + jnp.log1p(jnp.square(tail) / df)
+        + jnp.log(integral)
+    )
+    return jnp.where(
+        is_central,
+        jnp.log(central_cdf),
+        jnp.where(value < 0, log_tail, jnp.log1p(-jnp.exp(log_tail))),
     )
 
 
