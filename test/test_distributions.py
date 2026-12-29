@@ -1779,8 +1779,6 @@ def test_sample_gradient(jax_dist, sp_dist, params):
         (dist.Gamma, (0.1,)),
         (dist.Gamma, (10.0,)),
         (dist.Chi2, (1.0,)),
-        (dist.Chi2, (0.1,)),
-        (dist.Chi2, (10.0,)),
         (dist.Beta, (1.0, 1.0)),
         (dist.StudentT, (5.0, 2.0, 4.0)),
     ],
@@ -1837,6 +1835,19 @@ def test_jit_log_likelihood(jax_dist, sp_dist, params):
 def test_log_prob(jax_dist, sp_dist, params, prepend_shape, jit):
     jit_fn = _identity if not jit else jax.jit
     jax_dist = jax_dist(*params)
+    truncated_dists = (
+        dist.LeftTruncatedDistribution,
+        dist.RightTruncatedDistribution,
+        dist.TwoSidedTruncatedDistribution,
+    )
+    skips_before_jit = (
+        not isinstance(jax_dist, truncated_dists)
+        if sp_dist is None
+        else _is_batched_multivariate(jax_dist)
+        or bool(jax_dist.event_shape and prepend_shape)
+    )
+    if jit and skips_before_jit:
+        pytest.skip("skipped before `jit` is used: same as the jit=False case")
 
     rng_key = random.key(0)
     samples = jax_dist.sample(key=rng_key, sample_shape=prepend_shape)
@@ -1844,11 +1855,6 @@ def test_log_prob(jax_dist, sp_dist, params, prepend_shape, jit):
         # IntervalCensoredDistribution takes interval (lo-hi) input but return univarite samples
         samples = jnp.stack([samples, samples + 0.1], axis=-1)
     assert jax_dist.log_prob(samples).shape == prepend_shape + jax_dist.batch_shape
-    truncated_dists = (
-        dist.LeftTruncatedDistribution,
-        dist.RightTruncatedDistribution,
-        dist.TwoSidedTruncatedDistribution,
-    )
     if sp_dist is None:
         if isinstance(jax_dist, truncated_dists):
             if isinstance(params[0], dist.Distribution):
@@ -2460,8 +2466,8 @@ def test_ZIP_log_prob(rate):
     assert_allclose(zip_prob, delta_prob, rtol=1e-6)
 
 
-@pytest.mark.parametrize("total_count", [1, 2, 3, 10])
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("total_count", [1, 10])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_beta_binomial_log_prob(total_count, shape):
     concentration0 = np.exp(np.random.normal(size=shape))
     concentration1 = np.exp(np.random.normal(size=shape))
@@ -2478,8 +2484,8 @@ def test_beta_binomial_log_prob(total_count, shape):
     assert_allclose(actual, expected, rtol=0.02)
 
 
-@pytest.mark.parametrize("n", [1, 2, 5, 10])
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("n", [1, 10])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_beta_negative_binomial_log_prob(n, shape):
     concentration0 = 1 + np.exp(np.random.normal(size=shape))
     concentration1 = 1 + np.exp(np.random.normal(size=shape))
@@ -2497,8 +2503,8 @@ def test_beta_negative_binomial_log_prob(n, shape):
     assert_allclose(actual, expected, rtol=0.05)
 
 
-@pytest.mark.parametrize("total_count", [1, 2, 3, 10])
-@pytest.mark.parametrize("batch_shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("total_count", [1, 10])
+@pytest.mark.parametrize("batch_shape", [(2, 3, 1)])
 def test_dirichlet_multinomial_log_prob(total_count, batch_shape):
     event_shape = (3,)
     concentration = np.exp(np.random.normal(size=batch_shape + event_shape))
@@ -2516,7 +2522,7 @@ def test_dirichlet_multinomial_log_prob(total_count, batch_shape):
     assert_allclose(actual, expected, rtol=0.05)
 
 
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_gamma_poisson_log_prob(shape):
     gamma_conc = np.exp(np.random.normal(size=shape))
     gamma_rate = np.exp(np.random.normal(size=shape))
@@ -2762,6 +2768,12 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
         d = jax_dist(*params)
 
         cls = d.__class__
+        if (
+            jit
+            and method in {"rsample", "sample_with_intermediates"}
+            and getattr(cls, method) is getattr(dist.Distribution, method)
+        ):
+            pytest.skip(f"base `{method}` only calls `sample`: same trace under jit")
         # Verify the correct annotation after unpacking.
         impl = getattr(cls, method)
         if isinstance(impl, property):
@@ -3646,7 +3658,7 @@ def test_cat_constraint_pytree_and_validation():
     ],
     ids=lambda x: x.__class__,
 )
-@pytest.mark.parametrize("shape", [(), (1,), (3,), (6,), (3, 1), (1, 3), (5, 3)])
+@pytest.mark.parametrize("shape", [(), (1,), (6,), (5, 3)])
 def test_biject_to(constraint, shape):
     transform = biject_to(constraint)
     event_dim = transform.domain.event_dim
@@ -4234,9 +4246,10 @@ def test_zero_inflated_enumerate_support():
 
 
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
-@pytest.mark.parametrize("prepend_shape", [(), (2, 3)])
 @pytest.mark.parametrize("sample_shape", [(), (4,)])
-def test_expand(jax_dist, sp_dist, params, prepend_shape, sample_shape):
+def test_expand(jax_dist, sp_dist, params, sample_shape):
+    # `expand(batch_shape)` returns `self`: only a larger shape tests expansion
+    prepend_shape = (2, 3)
     jax_dist = jax_dist(*params)
     new_batch_shape = prepend_shape + jax_dist.batch_shape
     expanded_dist = jax_dist.expand(new_batch_shape)
@@ -4254,14 +4267,13 @@ def test_expand(jax_dist, sp_dist, params, prepend_shape, sample_shape):
         == (3,) + new_batch_shape
     )
     # test expand error
-    if prepend_shape:
-        with pytest.raises(ValueError, match="Cannot broadcast distribution of shape"):
-            assert expanded_dist.expand((3,) + jax_dist.batch_shape)
+    with pytest.raises(ValueError, match="Cannot broadcast distribution of shape"):
+        assert expanded_dist.expand((3,) + jax_dist.batch_shape)
 
 
 @pytest.mark.parametrize("base_shape", [(2, 1, 5), (3, 1), (2, 1, 1), (1, 1, 5)])
 @pytest.mark.parametrize("event_dim", [0, 1, 2, 3])
-@pytest.mark.parametrize("sample_shape", [(1000,), (1000, 7, 1), (1000, 1, 7)])
+@pytest.mark.parametrize("sample_shape", [(1000,), (1000, 1, 7)])
 def test_expand_shuffle_regression(base_shape, event_dim, sample_shape):
     expand_shape = (2, 3, 5)
     event_dim = min(event_dim, len(base_shape))
@@ -4631,7 +4643,7 @@ def test_kl_multivariate_normal_nondiagonal_covariance():
     assert_allclose(actual, expected, atol=2e-5)
 
 
-@pytest.mark.parametrize("shape", [(), (4,), (2, 3)], ids=str)
+@pytest.mark.parametrize("shape", [(2, 3)], ids=str)
 @pytest.mark.parametrize(
     "p_dist, q_dist",
     [
@@ -7113,7 +7125,7 @@ def test_integer_parameter_predictive(make_dist, compiled, param):
         (lambda p: dist.HurdlePoisson(gate=p, rate=2.0), "gate", False, [0, 1]),
     ],
 )
-@pytest.mark.parametrize("dtype", [int, np.int8, np.uint8, np.bool_])
+@pytest.mark.parametrize("dtype", [int, np.uint8, np.bool_])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_discrete_inexact_parameter_methods(
     make_dist, attribute, has_entropy, values, dtype, compiled

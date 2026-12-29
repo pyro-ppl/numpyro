@@ -621,6 +621,9 @@ def test_prior_with_sample_shape():
 @pytest.mark.parametrize("progress_bar", [True, False])
 @pytest.mark.filterwarnings("ignore:There are not enough devices:UserWarning")
 def test_empty_model(num_chains, chain_method, progress_bar):
+    if progress_bar and "CI" in os.environ:
+        pytest.skip("duplicated test: MCMC disables the progress bar in CI")
+
     def model():
         pass
 
@@ -1006,6 +1009,8 @@ def test_compile_warmup_run(num_chains, chain_method, progress_bar):
         pytest.skip("duplicated test")
     if num_chains > 1 and chain_method == "parallel":
         pytest.skip("duplicated test")
+    if progress_bar and "CI" in os.environ:
+        pytest.skip("duplicated test: MCMC disables the progress bar in CI")
 
     rng_key = random.key(0)
     num_samples = 10

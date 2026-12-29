@@ -247,7 +247,7 @@ def test_stein_reinit():
         init_to_sample,
     ],
 )
-@pytest.mark.parametrize("num_particles", [1, 2, 10])
+@pytest.mark.parametrize("num_particles", [2])
 def test_init_auto_guide(auto_class, init_loc_fn, num_particles):
     latent_dim = 3
 

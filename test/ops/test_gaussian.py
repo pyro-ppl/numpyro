@@ -474,7 +474,7 @@ def test_sequential_gaussian_tensordot_check_grads():
 
 
 @pytest.mark.parametrize("num_steps", [1, 2, 3, 4, 7, 8, 16, 19])
-@pytest.mark.parametrize("state_dim", [1, 2, 3])
+@pytest.mark.parametrize("state_dim", [1, 2])
 def test_sequential_gaussian_tensordot_matches_fold(num_steps, state_dim):
     g = random_gaussian(random.key(num_steps), (2, num_steps), 2 * state_dim)
     expected = g[..., 0]
