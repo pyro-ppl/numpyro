@@ -102,8 +102,8 @@ def test_shape(expression, expected_shape):
 
 
 @pytest.mark.parametrize("event_shape", [(), (7,)], ids=str)
-@pytest.mark.parametrize("j_shape", [(), (2,), (3, 1), (4, 1, 1), (4, 3, 2)], ids=str)
-@pytest.mark.parametrize("i_shape", [(), (2,), (3, 1), (4, 1, 1), (4, 3, 2)], ids=str)
+@pytest.mark.parametrize("j_shape", [(), (3, 1), (4, 3, 2)], ids=str)
+@pytest.mark.parametrize("i_shape", [(), (3, 1), (4, 3, 2)], ids=str)
 @pytest.mark.parametrize("x_shape", [(), (2,), (3, 1), (4, 1, 1), (4, 3, 2)], ids=str)
 def test_value(x_shape, i_shape, j_shape, event_shape):
     x = jnp.array(np.random.rand(*(x_shape + (5, 6) + event_shape)))

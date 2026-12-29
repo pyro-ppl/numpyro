@@ -712,6 +712,17 @@ def test_init_to_scalar_value():
     svi.init(random.key(0))
 
 
+def test_init_to_scalar_value_in_plate():
+    def model():
+        with numpyro.plate("N", 3):
+            numpyro.sample("x", dist.Normal(0, 1))
+
+    guide = AutoNormal(model, init_loc_fn=init_to_value(values={"x": 1.0}))
+    svi = SVI(model, guide, optim.Adam(1.0), Trace_ELBO())
+    params = svi.run(random.key(0), 1, progress_bar=False).params
+    assert params["x_auto_loc"].shape == (3,)
+
+
 def test_autosemidais(N=18, P=3, sigma_obs=0.1, num_steps=45 * 1000, num_samples=5000):
     X = RandomState(0).randn(N, P)
     Y = X[:, 0] - 0.5 * X[:, 1] + sigma_obs * RandomState(1).randn(N)

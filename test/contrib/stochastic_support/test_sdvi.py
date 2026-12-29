@@ -17,33 +17,17 @@ from numpyro.infer import (
     TraceMeanField_ELBO,
 )
 from numpyro.infer.autoguide import (
-    AutoBNAFNormal,
-    AutoDAIS,
     AutoDelta,
-    AutoDiagonalNormal,
     AutoGuideList,
     AutoIAFNormal,
-    AutoLaplaceApproximation,
-    AutoLowRankMultivariateNormal,
     AutoMultivariateNormal,
     AutoNormal,
 )
 
 
+# SDVI never inspects the guide class; test_autoguide.py tests each class through SVI
 @pytest.mark.parametrize(
-    "auto_class",
-    [
-        AutoDiagonalNormal,
-        AutoDAIS,
-        AutoIAFNormal,
-        AutoBNAFNormal,
-        AutoMultivariateNormal,
-        AutoLaplaceApproximation,
-        AutoLowRankMultivariateNormal,
-        AutoNormal,
-        AutoDelta,
-        AutoGuideList,
-    ],
+    "auto_class", [AutoIAFNormal, AutoMultivariateNormal, AutoDelta, AutoGuideList]
 )
 def test_autoguides(auto_class):
     dim = 2

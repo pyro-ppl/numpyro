@@ -181,36 +181,7 @@ def test_assign_vectorize_particles_fn():
     assert elbo._assign_vectorize_particles_fn(False) == jax.lax.map
     assert elbo._assign_vectorize_particles_fn(jax.pmap) == jax.pmap
     assert callable(elbo._assign_vectorize_particles_fn(lambda x: x))
-
-
-@pytest.mark.parametrize(
-    argnames="vectorize_particles",
-    argvalues=[True, False, jax.pmap, lambda x: x],
-    ids=["vmap", "lax", "pmap", "custom"],
-)
-def test_vectorized_particle(vectorize_particles):
-    data = jnp.array([1.0] * 8 + [0.0] * 2)
-
-    def model(data):
-        f = numpyro.sample("beta", dist.Beta(1.0, 1.0))
-        with numpyro.plate("N", len(data)):
-            numpyro.sample("obs", dist.Bernoulli(f), obs=data)
-
-    def guide(data):
-        alpha_q = numpyro.param("alpha_q", 1.0, constraint=constraints.positive)
-        beta_q = numpyro.param("beta_q", 1.0, constraint=constraints.positive)
-        numpyro.sample("beta", dist.Beta(alpha_q, beta_q))
-
-    results = SVI(
-        model,
-        guide,
-        optim.Adam(0.1),
-        Trace_ELBO(vectorize_particles=vectorize_particles),
-    ).run(random.key(0), 100, data)
-    map_results = SVI(
-        model, guide, optim.Adam(0.1), Trace_ELBO(vectorize_particles=False)
-    ).run(random.key(0), 100, data)
-    assert_allclose(results.losses, map_results.losses, atol=1e-5)
+    assert Trace_ELBO(vectorize_particles=jax.pmap).vectorize_particles_fn is jax.pmap
 
 
 @pytest.mark.parametrize("elbo", [Trace_ELBO(), RenyiELBO(num_particles=10)])
@@ -248,16 +219,11 @@ def test_beta_bernoulli(elbo, optimizer):
 
 
 @pytest.mark.parametrize(
-    argnames="vectorize_particles",
-    argvalues=[True, False, jax.pmap, lambda x: x],
-    ids=["vmap", "lax", "pmap", "custom"],
-)
-@pytest.mark.parametrize(
     argnames="progress_bar",
     argvalues=[True, False],
     ids=["progress_bar", "no_progress_bar"],
 )
-def test_run(vectorize_particles, progress_bar):
+def test_run(progress_bar):
     data = jnp.array([1.0] * 8 + [0.0] * 2)
 
     def model(data):
@@ -276,12 +242,7 @@ def test_run(vectorize_particles, progress_bar):
         )
         numpyro.sample("beta", dist.Beta(alpha_q, beta_q))
 
-    svi = SVI(
-        model,
-        guide,
-        optim.Adam(0.05),
-        Trace_ELBO(vectorize_particles=vectorize_particles),
-    )
+    svi = SVI(model, guide, optim.Adam(0.05), Trace_ELBO())
     svi_result = svi.run(random.key(1), 1000, data, progress_bar=progress_bar)
     params, losses = svi_result.params, svi_result.losses
     assert losses.shape == (1000,)

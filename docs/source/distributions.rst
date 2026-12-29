@@ -412,6 +412,22 @@ RelaxedBernoulliLogits
     :show-inheritance:
     :member-order: bysource
 
+SkewMultivariateNormal
+^^^^^^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.continuous.SkewMultivariateNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+SkewMultivariateStudentT
+^^^^^^^^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.continuous.SkewMultivariateStudentT
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 SoftLaplace
 ^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.SoftLaplace
@@ -463,6 +479,57 @@ WishartCholesky
 ZeroSumNormal
 ^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.ZeroSumNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+Hidden Markov Models
+--------------------
+
+HiddenMarkovModel
+^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.HiddenMarkovModel
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GaussianHMM
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GaussianHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+IndependentHMM
+^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.IndependentHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GammaGaussianHMM
+^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GammaGaussianHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+LinearHMM
+^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.LinearHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GaussianMRF
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GaussianMRF
     :members:
     :undoc-members:
     :show-inheritance:

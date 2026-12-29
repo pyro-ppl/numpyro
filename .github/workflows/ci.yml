@@ -87,6 +87,8 @@ jobs:
       - name: Test x64
         run: |
           JAX_ENABLE_X64=1 uv run pytest -vs test/test_distributions.py -k "powerLaw or Dagum"
+          JAX_ENABLE_X64=1 uv run pytest -vs test/ops/test_gaussian.py test/test_distributions_hmm.py test/test_distributions_util.py -k "x64 or long_horizon or matches_kalman"
+          JAX_ENABLE_X64=1 uv run pytest -vs test/ops/test_gamma_gaussian.py
       - name: Test tracer leak
         if: matrix.python-version == '3.14'
         env:
@@ -138,7 +140,7 @@ jobs:
         run: |
           uv run pytest -vs --durations=20 test/contrib --ignore=test/contrib/stochastic_support/test_dcc.py
           uv run pytest -vs --durations=20 test/infer --ignore=test/infer/test_mcmc.py --ignore=test/contrib/test_nested_sampling.py
-          uv run pytest -vs --durations=20 test/infer/test_mcmc.py
+          JAX_LEGACY_PRNG_KEY=error uv run pytest -vs --durations=20 test/infer/test_mcmc.py
       - name: Test x64
         run: |
           JAX_ENABLE_X64=1 uv run pytest -vs test/infer/test_mcmc.py -k x64
@@ -149,9 +151,6 @@ jobs:
           XLA_FLAGS="--xla_force_host_platform_device_count=2" uv run pytest -vs test/infer/test_hmc_gibbs.py test/infer/test_gibbs.py -k "chain"
           XLA_FLAGS="--xla_force_host_platform_device_count=2" uv run pytest -vs test/infer/test_mcmc.py -k "chain or pmap or vmap"
           XLA_FLAGS="--xla_force_host_platform_device_count=2" uv run pytest -vs test/test_compile.py -k "chain"
-      - name: Test custom prng
-        run: |
-          JAX_ENABLE_CUSTOM_PRNG=1 uv run pytest -vs test/infer/test_mcmc.py
       - name: Test nested sampling
         run: |
           JAX_ENABLE_X64=1 uv run pytest -vs test/contrib/test_nested_sampling.py

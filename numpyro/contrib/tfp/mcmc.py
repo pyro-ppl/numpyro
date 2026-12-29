@@ -19,23 +19,6 @@ from numpyro.util import identity, is_prng_key
 TFPKernelState = namedtuple("TFPKernelState", ["z", "kernel_results", "rng_key"])
 
 
-def _extract_kernel_functions(kernel):
-    def init_fn(z, rng_key):
-        z_flat, _ = ravel_pytree(z)
-        results = kernel.bootstrap_results(z_flat)
-        return TFPKernelState(z, results, rng_key)
-
-    def sample_fn(state, model_args=(), model_kwargs=None):
-        rng_key, rng_key_transition = random.split(state.rng_key)
-        z_flat, unravel_fn = ravel_pytree(state.z)
-        z_new_flat, results = kernel.one_step(
-            z_flat, state.kernel_results, seed=rng_key_transition
-        )
-        return TFPKernelState(unravel_fn(z_new_flat), results, rng_key)
-
-    return init_fn, sample_fn
-
-
 def _make_log_prob_fn(potential_fn, unravel_fn):
     def log_prob_fn(x):
         # we deal with batched x in case the kernel is ReplicaExchangeMC
@@ -112,43 +95,38 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
         self._kernel_kwargs = kernel_kwargs
         self._init_strategy = init_strategy
         # Set on first call to init
-        self._init_fn = None
+        self._potential_fn_gen = None
         self._postprocess_fn = None
         self._sample_fn = None
 
+    def _make_kernel(self, unravel_fn, model_args, model_kwargs):
+        potential_fn = self._potential_fn
+        if self._model is not None:
+            model_kwargs = {} if model_kwargs is None else model_kwargs
+            potential_fn = self._potential_fn_gen(*model_args, **model_kwargs)
+        kernel = self.kernel_class(
+            _make_log_prob_fn(potential_fn, unravel_fn), **self._kernel_kwargs
+        )
+        # Uncalibrated... kernels have to used inside MetropolisHastings, see
+        # https://www.tensorflow.org/probability/api_docs/python/tfp/mcmc/UncalibratedLangevin
+        if self.kernel_class.__name__.startswith("Uncalibrated"):
+            kernel = tfp.mcmc.MetropolisHastings(kernel)
+        return kernel
+
     def _init_state(self, rng_key, model_args, model_kwargs, init_params):
         if self._model is not None:
-            init_params, potential_fn, postprocess_fn, model_trace = initialize_model(
-                rng_key,
-                self._model,
-                init_strategy=self._init_strategy,
-                dynamic_args=True,
-                model_args=model_args,
-                model_kwargs=model_kwargs,
-            )
-            init_params = init_params.z
-            if self._init_fn is None:
-                _, unravel_fn = ravel_pytree(init_params)
-                kernel = self.kernel_class(
-                    _make_log_prob_fn(
-                        potential_fn(*model_args, **model_kwargs), unravel_fn
-                    ),
-                    **self._kernel_kwargs,
+            params_info, self._potential_fn_gen, self._postprocess_fn, _ = (
+                initialize_model(
+                    rng_key,
+                    self._model,
+                    init_strategy=self._init_strategy,
+                    dynamic_args=True,
+                    model_args=model_args,
+                    model_kwargs=model_kwargs,
                 )
-                # Uncalibrated... kernels have to used inside MetropolisHastings, see
-                # https://www.tensorflow.org/probability/api_docs/python/tfp/mcmc/UncalibratedLangevin
-                if self.kernel_class.__name__.startswith("Uncalibrated"):
-                    kernel = tfp.mcmc.MetropolisHastings(kernel)
-                self._init_fn, self._sample_fn = _extract_kernel_functions(kernel)
-            self._postprocess_fn = postprocess_fn
-        elif self._init_fn is None:
-            _, unravel_fn = ravel_pytree(init_params)
-            kernel = self.kernel_class(
-                _make_log_prob_fn(self._potential_fn, unravel_fn), **self._kernel_kwargs
             )
-            if self.kernel_class.__name__.startswith("Uncalibrated"):
-                kernel = tfp.mcmc.MetropolisHastings(kernel)
-            self._init_fn, self._sample_fn = _extract_kernel_functions(kernel)
+            if init_params is None:
+                init_params = params_info.z
         return init_params
 
     @property
@@ -190,21 +168,35 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
                 " `target_log_prob_fn`."
             )
 
+        def init_fn(z, rng_key):
+            z_flat, unravel_fn = ravel_pytree(z)
+            kernel = self._make_kernel(unravel_fn, model_args, model_kwargs)
+            return TFPKernelState(z, kernel.bootstrap_results(z_flat), rng_key)
+
+        self._sample_fn = self._sample_one
         if is_prng_key(rng_key):
-            init_state = self._init_fn(init_params, rng_key)
+            init_state = init_fn(init_params, rng_key)
         else:
             # note: it's safe to run hmc_init_fn under vmap despite that hmc_init_fn changes some
             # nonlocal variables: momentum_generator, wa_update, trajectory_len, max_treedepth,
             # wa_steps because those variables do not depend on traced args: init_params, rng_key.
-            init_state = vmap(self._init_fn)(init_params, rng_key)
-            sample_fn = vmap(self._sample_fn, in_axes=(0, None, None))
-            self._sample_fn = sample_fn
+            init_state = vmap(init_fn)(init_params, rng_key)
         return init_state
 
     def postprocess_fn(self, args, kwargs):
         if self._postprocess_fn is None:
             return identity
         return self._postprocess_fn(*args, **kwargs)
+
+    def _sample_one(self, state, model_args, model_kwargs):
+        rng_key, rng_key_transition = random.split(state.rng_key)
+        z_flat, unravel_fn = ravel_pytree(state.z)
+        # built on each call so that the target uses the current model args
+        kernel = self._make_kernel(unravel_fn, model_args, model_kwargs)
+        z_new_flat, results = kernel.one_step(
+            z_flat, state.kernel_results, seed=rng_key_transition
+        )
+        return TFPKernelState(unravel_fn(z_new_flat), results, rng_key)
 
     def sample(self, state, model_args, model_kwargs):
         """
@@ -216,7 +208,11 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running the kernel.
         """
-        return self._sample_fn(state, model_args, model_kwargs)
+        if is_prng_key(state.rng_key):
+            return self._sample_fn(state, model_args, model_kwargs)
+        return vmap(self._sample_fn, in_axes=(0, None, None))(
+            state, model_args, model_kwargs
+        )
 
 
 __all__ = ["TFPKernel"]

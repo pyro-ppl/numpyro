@@ -163,7 +163,8 @@ class BarkerMH(MCMCKernel):
                 model_args=model_args,
                 model_kwargs=model_kwargs,
             )
-            init_params = params_info[0]
+            if init_params is None:
+                init_params = params_info[0]
             model_kwargs = {} if model_kwargs is None else model_kwargs
             self._potential_fn_gen = potential_fn_gen
             self._potential_fn = potential_fn_gen(*model_args, **model_kwargs)

@@ -9,11 +9,13 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
+import jax
 from jax import random
 import jax.numpy as jnp
 
 import numpyro
 from numpyro import handlers
+from numpyro.contrib.control_flow import scan
 import numpyro.distributions as dist
 from numpyro.distributions import constraints
 from numpyro.distributions.transforms import AffineTransform, biject_to
@@ -32,6 +34,7 @@ from numpyro.infer.util import (
     compute_log_probs,
     constrain_fn,
     find_valid_initial_params,
+    init_params_from_values,
     initialize_model,
     log_density,
     log_likelihood,
@@ -547,6 +550,125 @@ def test_init_to_mean_has_site_shape(sample_shape):
     assert params.z["x"].shape == fn.shape(sample_shape)
 
 
+def test_init_to_value_has_site_shape():
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+        numpyro.sample("y", dist.Normal(x, 1.0))
+        numpyro.sample("p", dist.Dirichlet(np.ones(3)))
+
+        def step(carry, _):
+            return numpyro.sample("series", dist.Normal(carry, 1.0)), None
+
+        scan(step, jnp.zeros(2), None, length=5)
+
+    values = {"x": 0.0, "p": 1 / 3, "series": jnp.zeros((3, 2))}
+    init_strategy = init_to_value(values=values)
+    rng_keys = random.split(random.key(0))
+    z = initialize_model(rng_keys, model, init_strategy=init_strategy)[0].z
+    shapes = {name: value.shape for name, value in z.items()}
+    assert shapes == {"x": (2, 2), "y": (2, 2), "p": (2, 2), "series": (2, 5, 2)}
+    for value in (z["x"], z["p"], z["series"][:, :3]):
+        assert_allclose(value, 0.0, atol=1e-6)
+    # `scan` samples the steps after a short series, separately for each chain
+    assert (z["series"][0, 3:] != z["series"][1, 3:]).all()
+
+
+@pytest.mark.parametrize(
+    "init_strategy",
+    [
+        init_to_uniform,
+        init_to_value(values={"x": 1.0, "x_repeat": 1.0, "x_batch": 1.0}),
+        init_to_value(
+            values={
+                "x": np.ones(3),
+                "x_repeat": np.ones((2, 3)),
+                "x_batch": np.ones((4, 3)),
+            }
+        ),
+    ],
+    ids=["init_to_uniform", "scalar", "full"],
+)
+def test_init_value_shape_with_array_bounds(init_strategy):
+    def model():
+        # the bounds add elements to the values, but not to `fn.shape()`
+        support = constraints.greater_than(np.zeros(3))
+        numpyro.sample("x", dist.ImproperUniform(support, (), ()))
+        numpyro.sample(
+            "x_repeat", dist.ImproperUniform(support, (), ()), sample_shape=(2,)
+        )
+        numpyro.sample("x_batch", dist.ImproperUniform(support, (4, 1), ()))
+
+    info = initialize_model(random.key(0), model, init_strategy=init_strategy)
+    shapes = {k: info.model_trace[k]["value"].shape for k in info.param_info.z}
+    assert shapes == {"x": (3,), "x_repeat": (2, 3), "x_batch": (4, 3)}
+
+
+def test_init_shape_check_skips_other_sites():
+    def model():
+        w = numpyro.param("w", 1.0)
+        numpyro.sample("x", dist.Normal(w, np.ones(2)), sample_shape=(3,))
+        numpyro.sample("y", dist.Normal(0.0, np.ones(2)))
+        numpyro.sample("obs", dist.Normal(0.0, np.ones(4)), obs=np.zeros(4))
+
+    # only unobserved samples are checked, and `None` leaves "y" unchanged
+    values = {"w": 2.0, "obs": 0.0, "x": np.zeros((3, 2))}
+    z = initialize_model(
+        random.key(0), model, init_strategy=lambda site: values.get(site["name"])
+    )[0].z
+    assert {k: v.shape for k, v in z.items()} == {"x": (3, 2), "y": (2,)}
+
+
+@pytest.mark.parametrize("value", [np.zeros(5), [0.0] * 5], ids=["numpy", "list"])
+def test_init_to_value_full_scan_series(value):
+    def model():
+        def step(carry, _):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5)
+
+    init_strategy = init_to_value(values={"x": value})
+    z = initialize_model(random.key(0), model, init_strategy=init_strategy)[0].z
+    assert_allclose(z["x"], np.zeros(5))
+
+
+def test_init_value_larger_than_plate_of_size_one():
+    def model():
+        with numpyro.plate("N", 1):
+            numpyro.sample("x", dist.Normal(0.0, 1.0))
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initialize_model(
+            random.key(0), model, init_strategy=init_to_value(values={"x": np.zeros(3)})
+        )
+
+
+@pytest.mark.parametrize("initializer", [find_valid_initial_params, initialize_model])
+@pytest.mark.parametrize("in_scan", [False, True])
+@pytest.mark.parametrize(
+    "init_strategy",
+    [
+        init_to_value(values={"x": np.zeros(3)}),
+        lambda site: 0.0,
+        lambda site: np.zeros(1),
+        lambda site: np.zeros((2, 1)),
+    ],
+    ids=["init_to_value", "scalar", "(1,)", "(2, 1)"],
+)
+def test_wrong_init_shape(initializer, in_scan, init_strategy):
+    def model():
+        def step(carry, _):
+            x = numpyro.sample("x", dist.Normal(0.0, np.ones(2)))
+            # a wrong shape can fail here first, without the name of the site
+            numpyro.sample("y", dist.Normal(np.ones((5, 2)) @ x, 1.0))
+            return carry, None
+
+        scan(step, None, None, length=5) if in_scan else step(None, None)
+
+    with pytest.raises(ValueError, match="Init value for site 'x'"):
+        initializer(random.key(0), model, init_strategy=init_strategy)
+
+
 @pytest.mark.parametrize(
     "init_strategy",
     [
@@ -866,3 +988,83 @@ def test_predictive_empty_batch(parallel, batch_shape):
     samples = {"m": jnp.zeros(batch_shape)}
     pred = Predictive(model, samples, parallel=parallel)(random.key(0))
     assert pred["y"].shape == batch_shape
+
+
+def _multi_chain_init_model(y=None):
+    scale = numpyro.sample("scale", dist.HalfNormal(5.0))
+    # the support of this site depends on another site
+    upper = numpyro.sample("upper", dist.Uniform(0.0, scale))
+    with numpyro.plate("N", 2):
+        x = numpyro.sample("x", dist.Normal(upper, scale))
+    numpyro.deterministic("total", x.sum())
+    numpyro.sample("obs", dist.Normal(x.sum(), 1.0), obs=y)
+
+
+@pytest.mark.parametrize("num_chains", [1, 3])
+def test_init_params_from_values(num_chains):
+    batch = () if num_chains == 1 else (num_chains,)
+    rng = np.random.default_rng(0)
+    scale = rng.uniform(1.0, 2.0, size=batch)
+    values = {"scale": scale, "x": rng.normal(size=batch + (2,))}
+    z = init_params_from_values(
+        random.key(0),
+        _multi_chain_init_model,
+        values,
+        num_chains=num_chains,
+        model_args=(1.0,),
+    )
+    assert {k: v.shape for k, v in z.items()} == {
+        "scale": batch,
+        "upper": batch,
+        "x": batch + (2,),
+    }
+
+    constrain = partial(constrain_fn, _multi_chain_init_model, (1.0,), {})
+    actual = constrain(z) if num_chains == 1 else jax.vmap(constrain)(z)
+    assert_allclose(actual["scale"], values["scale"], rtol=1e-5)
+    assert_allclose(actual["x"], values["x"], rtol=1e-5)
+    assert np.all((actual["upper"] > 0) & (actual["upper"] < scale))
+    if num_chains > 1:
+        # the site without a value has an independent draw for each chain
+        assert len(np.unique(z["upper"])) == num_chains
+
+
+@pytest.mark.parametrize(
+    "values, match",
+    [
+        ({"scale": np.ones(2)}, "leading dimension must be `num_chains` = 3"),
+        ({"scale": np.ones((3, 1))}, r"'scale' has shape \(1,\) per chain"),
+        ({"scael": np.ones(3)}, "scael.*not continuous latent sites"),
+    ],
+)
+def test_init_params_from_values_errors(values, match):
+    with pytest.raises(ValueError, match=match):
+        init_params_from_values(
+            random.key(0),
+            _multi_chain_init_model,
+            values,
+            num_chains=3,
+            model_args=(1.0,),
+        )
+
+
+def test_init_params_from_values_invalid_chain():
+    # the invalid value is an invalid parameter of another site
+    values = {"scale": np.array([1.0, -1.0, 2.0])}
+    with pytest.raises(RuntimeError, match="for chain 1.*invalid scale parameter"):
+        init_params_from_values(
+            random.key(0),
+            _multi_chain_init_model,
+            values,
+            num_chains=3,
+            model_args=(1.0,),
+        )
+
+    # the potential energy is finite at x = 0, but its gradient is NaN
+    def model():
+        x = numpyro.sample("x", dist.Normal(0.0, 1.0))
+        numpyro.factor("f", -jnp.sqrt(x**2))
+
+    values = {"x": np.array([1.0, 0.0])}
+    with pytest.raises(RuntimeError, match="for chain 1"):
+        init_params_from_values(random.key(0), model, values, num_chains=2)

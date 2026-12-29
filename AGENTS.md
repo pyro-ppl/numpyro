@@ -31,7 +31,7 @@ Variants CI runs, which matter when touching the corresponding code:
 ```sh
 JAX_ENABLE_X64=1 pytest -vs test/infer/test_mcmc.py -k x64                      # double precision
 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs test/infer/test_mcmc.py -k "chain or pmap or vmap"   # multi-chain
-JAX_ENABLE_CUSTOM_PRNG=1 pytest -vs test/infer/test_mcmc.py                     # typed PRNG keys
+JAX_LEGACY_PRNG_KEY=error pytest -vs test/infer/test_mcmc.py                    # no raw uint32 PRNG keys
 JAX_CHECK_TRACER_LEAKS=1 pytest -vs test/infer/test_mcmc.py::test_chain_inside_jit
 CI=1 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs -k test_example   # runs examples/ scripts
 ```
@@ -94,4 +94,5 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 
 - Version lives in `numpyro/version.py` (`scripts/update_version.py` bumps it everywhere).
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
+- Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
 - PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.

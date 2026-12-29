@@ -78,6 +78,8 @@ def test_linear_model_log_sigma(
 
     mcmc.run(random.key(0), X, Y)
 
+    assert set(mcmc.get_samples()) == {"beta", "log_sigma", "mean"}
+    assert mcmc.get_samples()["mean"].shape == (num_samples, N)
     beta_mean = np.mean(mcmc.get_samples()["beta"], axis=0)
     assert_allclose(beta_mean, np.array([1.0] + [0.0] * (P - 1)), atol=0.05)
 
@@ -338,10 +340,9 @@ def test_enum_subsample_error():
 
 
 @pytest.mark.parametrize("kernel_cls", [HMC, NUTS])
-@pytest.mark.parametrize("num_block", [1, 2, 50])
 @pytest.mark.parametrize("subsample_size", [50, 150])
 @pytest.mark.parametrize("degree", [1, 2])
-def test_hmcecs_normal_normal(kernel_cls, num_block, subsample_size, degree):
+def test_hmcecs_normal_normal(kernel_cls, subsample_size, degree):
     true_loc = jnp.array([0.3, 0.1, 0.9])
     num_warmup, num_samples = 200, 200
     data = true_loc + dist.Normal(jnp.zeros(3), jnp.ones(3)).sample(

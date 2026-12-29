@@ -56,6 +56,10 @@ constrain_fn
 ------------
 .. autofunction:: numpyro.infer.util.constrain_fn
 
+init_params_from_values
+-----------------------
+.. autofunction:: numpyro.infer.util.init_params_from_values
+
 unconstrain_fn
 --------------
 .. autofunction:: numpyro.infer.util.unconstrain_fn
@@ -89,7 +93,8 @@ Initialization strategies can be supplied as callables:
   ``mutable`` sites. Any return value other than ``None`` replaces that site's
   value and must have the site's full shape
   (``site["kwargs"]["sample_shape"] + site["fn"].shape()``, which includes plate
-  dimensions); it is not broadcast. Return ``None`` to leave a site unchanged.
+  dimensions); it is not broadcast. For an unobserved sample site, a value that
+  does not fit raises a ``ValueError``. Return ``None`` to leave a site unchanged.
   Built-in strategies initialize unobserved continuous sample sites and return
   ``None`` for other sites. For example, customize an unobserved sample and
   delegate all other sites to a built-in:
@@ -147,6 +152,22 @@ Tensor Indexing
     :undoc-members:
     :show-inheritance:
     :member-order: bysource
+
+Gaussian factors
+----------------
+
+.. automodule:: numpyro.ops.gaussian
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+Gamma-Gaussian factors
+----------------------
+
+.. automodule:: numpyro.ops.gamma_gaussian
+    :members:
+    :undoc-members:
+    :show-inheritance:
 
 Model Inspection
 ----------------
