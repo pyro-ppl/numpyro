@@ -3953,7 +3953,8 @@ class MultivariateStudentT(Distribution):
 def _scaled_skewness(scale_tril: ArrayLike, skewness: ArrayLike) -> Array:
     r"""Skewness of a skew-elliptical distribution in the units of the data,
     :math:`\omega^{-1} \alpha`."""
-    return skewness / jnp.sqrt(jnp.sum(jnp.square(scale_tril), axis=-1))
+    scale = jnp.sqrt(jnp.sum(jnp.square(scale_tril), axis=-1))
+    return jnp.asarray(skewness) / scale
 
 
 def _whitened_skewness(
