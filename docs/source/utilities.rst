@@ -68,6 +68,10 @@ potential_energy
 ----------------
 .. autofunction:: numpyro.infer.util.potential_energy
 
+get_potential_fn
+----------------
+.. autofunction:: numpyro.infer.util.get_potential_fn
+
 log_likelihood
 --------------
 .. autofunction:: numpyro.infer.util.log_likelihood
