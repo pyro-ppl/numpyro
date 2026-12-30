@@ -155,10 +155,8 @@ def test_fori_collect_no_recompilation(fori_collect_traces):
         return x + 1
 
     result1 = fori_collect(0, 10, f, jnp.array([0.0]), progbar=False)
-    result1.block_until_ready()
     assert len(fori_collect_traces) == 1
     result2 = fori_collect(0, 10, f, jnp.array([5.0]), progbar=False)
-    result2.block_until_ready()
     assert len(fori_collect_traces) == 1
 
     assert_allclose(result1, np.arange(1, 11).reshape(-1, 1))
@@ -176,12 +174,12 @@ def test_fori_collect_repeated_mcmc_no_recompilation(fori_collect_traces):
     )
 
     mcmc.run(random.key(0))
-    samples1 = mcmc.get_samples()["x"].block_until_ready()
+    samples1 = mcmc.get_samples()["x"]
     num_traces = len(fori_collect_traces)
     assert num_traces > 0
 
     mcmc.run(random.key(1))
-    samples2 = mcmc.get_samples()["x"].block_until_ready()
+    samples2 = mcmc.get_samples()["x"]
     assert len(fori_collect_traces) == num_traces
 
     assert samples1.shape == (10,)
@@ -190,7 +188,8 @@ def test_fori_collect_repeated_mcmc_no_recompilation(fori_collect_traces):
 
 
 @pytest.mark.parametrize("disable_first", [False, True])
-def test_fori_collect_control_flow_mode(disable_first):
+@pytest.mark.parametrize("progbar", [False, True])
+def test_fori_collect_control_flow_mode(disable_first, progbar):
     calls = []
 
     def f(x):
@@ -201,13 +200,15 @@ def test_fori_collect_control_flow_mode(disable_first):
         calls.clear()
         if disabled:
             with control_flow_prims_disabled():
-                result = fori_collect(0, 3, f, jnp.array(0), progbar=False)
+                result = fori_collect(0, 3, f, jnp.array(0), progbar=progbar)
             assert calls == [True] * 3
         else:
-            result = fori_collect(0, 3, f, jnp.array(0), progbar=False)
+            result = fori_collect(0, 3, f, jnp.array(0), progbar=progbar)
             assert not any(calls)
         assert_allclose(result, np.arange(1, 4))
 
+    # With a progress bar, a cached eager body would run once per step even
+    # after control-flow primitives have been enabled again.
     for disabled in (disable_first, not disable_first, disable_first):
         run(disabled)
 
