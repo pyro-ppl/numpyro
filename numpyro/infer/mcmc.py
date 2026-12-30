@@ -281,7 +281,10 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 # Note: Is there a better hash key that we can use?
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
-    if isinstance(x, (np.ndarray, jnp.ndarray)):
+    # NumPy arrays can be edited in place, so they are keyed by content.
+    if isinstance(x, np.ndarray):
+        return x.shape, x.dtype, x.tobytes()
+    if isinstance(x, jnp.ndarray):
         return id(x)
     return x
 
@@ -510,15 +513,19 @@ class MCMC(object):
                 sample_fn = partial(_sample_fn_jit_args, sampler=self.sampler)
                 postprocess_fn = _postprocess_fn
             else:
+                # Copy NumPy arrays so that later in-place edits by the caller
+                # cannot reach the cached functions.
+                args, kwargs = jax.tree.map(
+                    lambda x: x.copy() if isinstance(x, np.ndarray) else x,
+                    (self._args, self._kwargs),
+                )
                 sample_fn = partial(
                     _sample_fn_nojit_args,
                     sampler=self.sampler,
-                    args=self._args,
-                    kwargs=self._kwargs,
+                    args=args,
+                    kwargs=kwargs,
                 )
-                postprocess_fn = partial(
-                    _postprocess_fn, args=self._args, kwargs=self._kwargs
-                )
+                postprocess_fn = partial(_postprocess_fn, args=args, kwargs=kwargs)
 
             fns = sample_fn, postprocess_fn
             if key is not None and not _is_under_jax_transform():

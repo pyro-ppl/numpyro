@@ -1493,3 +1493,23 @@ def test_barker_chains_start_at_init_params():
     mcmc.run(random.key(1), init_params=init_params)
     samples = mcmc.get_samples(group_by_chain=True)["x"]
     assert_allclose(samples[:, 0], x, rtol=1e-2)
+
+
+@pytest.mark.parametrize("progress_bar", [False, True])
+def test_numpy_arg_edited_in_place(progress_bar):
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=100, num_samples=100, progress_bar=progress_bar)
+
+    def posterior_mean(y):
+        mcmc.run(random.key(0), y)
+        return mcmc.get_samples()["x"].mean()
+
+    y = np.zeros(50, dtype=np.float32)
+    assert_allclose(posterior_mean(y), 0.0, atol=0.2)
+    y[:] = 50.0
+    assert_allclose(posterior_mean(y), 50.0, atol=0.2)
+    # Same content as the first run, whose array has been edited since.
+    assert_allclose(posterior_mean(np.zeros_like(y)), 0.0, atol=0.2)
