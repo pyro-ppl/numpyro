@@ -299,8 +299,14 @@ def unconstrain_fn(model, model_args, model_kwargs, params):
         names.
     :return: `dict` of transformation keyed by site names.
     """
-    transforms = get_transforms(model, model_args, model_kwargs, params)
-    return transform_fn(transforms, params, invert=True)
+    transforms, _, _, model_trace = _get_model_transforms(
+        substitute(model, data=params), model_args, model_kwargs
+    )
+    # transform the values the handlers saw, which a handler may have changed
+    values = {
+        k: model_trace[k]["value"] if k in transforms else v for k, v in params.items()
+    }
+    return transform_fn(transforms, values, invert=True)
 
 
 def _unconstrain_reparam(params, site):

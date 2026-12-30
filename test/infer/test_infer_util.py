@@ -464,6 +464,17 @@ def test_constrain_unconstrain():
     )
 
 
+def test_unconstrain_fn_uses_handled_values():
+    def model():
+        numpyro.sample("x", dist.HalfNormal(2.0))
+
+    # an enclosing handler changes the value of "x", as log_density and constrain_fn see
+    with handlers.substitute(data={"x": 3.0}):
+        actual = unconstrain_fn(model, (), {}, {"x": jnp.array(7.0)})
+
+    assert_allclose(actual["x"], jnp.log(3.0))
+
+
 def test_model_with_mask_false():
     def model():
         x = numpyro.sample("x", dist.Normal())
