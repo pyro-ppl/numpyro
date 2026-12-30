@@ -487,6 +487,7 @@ def test_estimate_likelihood_scale():
         with numpyro.plate("N", data.shape[0], subsample_size=subsample_size) as idx:
             with numpyro.handlers.scale(scale=weights[idx]):
                 numpyro.sample("obs", dist.Normal(x, 1.0), obs=data[idx])
+            numpyro.sample("obs2", dist.Normal(x, 2.0), obs=data[idx])
 
     # a second-degree proxy is exact for a Gaussian likelihood, so the estimated
     # potential energy is the full-data one and every subsample proposal is accepted

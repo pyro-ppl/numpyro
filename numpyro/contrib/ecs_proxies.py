@@ -25,8 +25,7 @@ def perturbed_method(subsample_plate_sizes, proxy_fn):
         subsample_log_liks = defaultdict(float)
         for fn, value, name, subsample_dim, scale in likelihoods.values():
             subsample_log_liks[name] += _sum_all_except_at_dim(
-                _log_lik(fn, value, scale, *subsample_plate_sizes[name]),
-                subsample_dim,
+                scale * fn.log_prob(value), subsample_dim
             )
 
         log_lik_sum = 0.0
@@ -49,14 +48,6 @@ def perturbed_method(subsample_plate_sizes, proxy_fn):
         return log_lik_sum
 
     return estimator
-
-
-def _log_lik(fn, value, scale, size, subsample_size):
-    log_lik = fn.log_prob(value)
-    if scale is None:
-        return log_lik
-    # divide out the plate's `size / subsample_size`, leaving only `handlers.scale`
-    return scale / (size / subsample_size) * log_lik
 
 
 def _sum_all_except_at_dim(x, dim):
@@ -160,17 +151,12 @@ def taylor_proxy(reference_params, degree):
             log_lik = {}
             for site in tr.values():
                 if site["type"] == "sample" and site["is_observed"]:
+                    # the scale set by `handlers.scale`, without the subsampling factor
+                    scale = site.get("plate_to_scale", {}).get(None, 1.0)
                     for frame in site["cond_indep_stack"]:
                         if frame.name in subsample_indices:
                             site_log_lik = _sum_all_except_at_dim(
-                                _log_lik(
-                                    site["fn"],
-                                    site["value"],
-                                    site["scale"],
-                                    subsample_plate_sizes[frame.name][0],
-                                    frame.size,
-                                ),
-                                frame.dim,
+                                scale * site["fn"].log_prob(site["value"]), frame.dim
                             )
                             log_lik[frame.name] = (
                                 log_lik.get(frame.name, 0.0) + site_log_lik

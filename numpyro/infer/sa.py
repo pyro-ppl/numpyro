@@ -149,6 +149,10 @@ def _sa(potential_fn=None, potential_fn_gen=None):
         )
         # compute potential energies
         pes = lax.map(lambda z: pe_fn(unravel_fn(z)), zs)
+        # if every point has zero density, SA cannot find the support: keep `init_params`
+        none_valid = ~(pes < jnp.inf).any()
+        zs = zs.at[0].set(jnp.where(none_valid, z_flat, zs[0]))
+        pes = pes.at[0].set(jnp.where(none_valid, pe_fn(init_params), pes[0]))
         if dense_mass:
             cov = jnp.cov(zs, rowvar=False, bias=True)
             if cov.shape == ():  # JAX returns scalar for 1D input
