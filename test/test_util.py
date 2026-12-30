@@ -18,6 +18,7 @@ import numpyro.distributions as dist
 from numpyro.distributions.util import lazy_property
 from numpyro.util import (
     check_model_guide_match,
+    control_flow_prims_disabled,
     enable_x64,
     fori_collect,
     format_shapes,
@@ -136,18 +137,35 @@ def test_fori_collect_progbar_zero_progress_rate():
     assert calls[-1] == 10
 
 
-def test_fori_collect_no_recompilation():
+@pytest.fixture
+def fori_collect_traces(monkeypatch):
+    traces = []
+    loop = numpyro.util._fori_collect_loop
+
+    def traced_loop(*args):
+        traces.append(None)
+        return loop(*args)
+
+    monkeypatch.setattr(numpyro.util, "_fori_collect_loop", traced_loop)
+    return traces
+
+
+def test_fori_collect_no_recompilation(fori_collect_traces):
     def f(x):
         return x + 1
 
     result1 = fori_collect(0, 10, f, jnp.array([0.0]), progbar=False)
+    result1.block_until_ready()
+    assert len(fori_collect_traces) == 1
     result2 = fori_collect(0, 10, f, jnp.array([5.0]), progbar=False)
+    result2.block_until_ready()
+    assert len(fori_collect_traces) == 1
 
     assert_allclose(result1, np.arange(1, 11).reshape(-1, 1))
     assert_allclose(result2, np.arange(6, 16).reshape(-1, 1))
 
 
-def test_fori_collect_repeated_mcmc_no_recompilation():
+def test_fori_collect_repeated_mcmc_no_recompilation(fori_collect_traces):
     from numpyro.infer import MCMC, NUTS
 
     def model():
@@ -157,15 +175,41 @@ def test_fori_collect_repeated_mcmc_no_recompilation():
         NUTS(model), num_warmup=5, num_samples=10, num_chains=1, progress_bar=False
     )
 
-    mcmc.run(random.PRNGKey(0))
-    samples1 = mcmc.get_samples()["x"]
+    mcmc.run(random.key(0))
+    samples1 = mcmc.get_samples()["x"].block_until_ready()
+    num_traces = len(fori_collect_traces)
+    assert num_traces > 0
 
-    mcmc.run(random.PRNGKey(1))
-    samples2 = mcmc.get_samples()["x"]
+    mcmc.run(random.key(1))
+    samples2 = mcmc.get_samples()["x"].block_until_ready()
+    assert len(fori_collect_traces) == num_traces
 
     assert samples1.shape == (10,)
     assert samples2.shape == (10,)
     assert not np.allclose(samples1, samples2)
+
+
+@pytest.mark.parametrize("disable_first", [False, True])
+def test_fori_collect_control_flow_mode(disable_first):
+    calls = []
+
+    def f(x):
+        calls.append(not_jax_tracer(x))
+        return x + 1
+
+    def run(disabled):
+        calls.clear()
+        if disabled:
+            with control_flow_prims_disabled():
+                result = fori_collect(0, 3, f, jnp.array(0), progbar=False)
+            assert calls == [True] * 3
+        else:
+            result = fori_collect(0, 3, f, jnp.array(0), progbar=False)
+            assert not any(calls)
+        assert_allclose(result, np.arange(1, 4))
+
+    for disabled in (disable_first, not disable_first, disable_first):
+        run(disabled)
 
 
 @pytest.mark.parametrize(

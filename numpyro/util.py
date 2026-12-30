@@ -408,8 +408,9 @@ def fori_collect(
         else:
             progress_rate = 1
 
+    # Cache the jitted callable itself so the outer loop can reuse its compilation.
+    @cached_by(fori_collect, body_fun, transform, _DISABLE_CONTROL_FLOW_PRIM)
     @partial(maybe_jit, donate_argnums=2)
-    @cached_by(fori_collect, body_fun, transform)
     def _body_fn(i, val, collection, start_idx, thinning):
         val = body_fun(val)
         idx = (i - start_idx) // thinning
