@@ -1548,7 +1548,42 @@ def test_numpy_args_copied_once():
 
     mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, progress_bar=False)
     x = np.ones(3, dtype=np.float32)
+    x_copies = set()
     for i in range(3):
         mcmc.run(random.key(0), x, np.full(3, i + 2, dtype=np.float32))
-    # one copy of `x` and one of each `y`
-    assert len(mcmc._cached_arrays) == 4
+        assert mcmc._args[0] is not x
+        x_copies.add(id(mcmc._args[0]))
+    # the cached functions of all three runs share one copy of `x`
+    assert len(x_copies) == 1
+
+
+def test_numpy_arg_edited_right_after_run():
+    def model(data):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=data["y"])
+
+    # 64-byte aligned, so that JAX can share the memory on CPU instead of copying it
+    buf = np.zeros(400_064, dtype=np.uint8)
+    start = -buf.ctypes.data % 64
+    y = buf[start : start + 400_000].view(np.float32)
+    mcmc = MCMC(NUTS(model), num_warmup=300, num_samples=300, progress_bar=False)
+    # a dict is unhashable, so these functions are not cached
+    mcmc.run(random.key(0), {"y": y})
+    y[:] = 50.0  # `run` may return before the computation is finished
+    assert_allclose(mcmc.get_samples()["x"].mean(), 0.0, atol=0.2)
+
+
+def test_numpy_masked_args_with_different_masks():
+    def model(y):
+        p = numpyro.sample("p", dist.Beta(1, 1))
+        observed = ~np.ma.getmaskarray(y)
+        obs = np.ma.getdata(y).astype(int)
+        numpyro.sample("y", dist.Bernoulli(p).expand([100]).mask(observed), obs=obs)
+
+    values = np.array([True] * 50 + [False] * 50)
+    mcmc = MCMC(NUTS(model), num_warmup=500, num_samples=1000, progress_bar=False)
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=np.zeros(100, bool)))
+    # `tobytes` fills the masked entries with `True`, the same bytes as in the first run
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=values))
+    # 50 failures observed: the posterior is Beta(1, 51)
+    assert_allclose(mcmc.get_samples()["p"].mean(), 1 / 52, atol=0.02)
