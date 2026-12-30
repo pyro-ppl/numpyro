@@ -141,7 +141,7 @@ class TestVSBCDiagnostic:
         guide = AutoNormal(_normal_model)
         num_samples = 100
         result = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _normal_model,
             guide,
             numpyro.optim.Adam(0.01),
@@ -164,7 +164,7 @@ class TestVSBCDiagnostic:
 
     def test_probabilities_match_analytic_gaussian_cdf(self):
         """Monte Carlo probabilities should match the guide CDF in a Gaussian case."""
-        rng_key = random.PRNGKey(0)
+        rng_key = random.key(0)
         num_simulations = 6
         result = vsbc_diagnostic(
             rng_key,
@@ -188,7 +188,7 @@ class TestVSBCDiagnostic:
     def test_underdispersed_but_unbiased_guide_passes_symmetry_test(self):
         """VSBC should track symmetry, not uniformity, for unbiased point estimates."""
         result = vsbc_diagnostic(
-            random.PRNGKey(42),
+            random.key(42),
             _normal_model,
             _fixed_underdispersed_guide,
             numpyro.optim.Adam(0.01),
@@ -204,7 +204,7 @@ class TestVSBCDiagnostic:
     def test_biased_guide_fails_symmetry_test(self):
         """A biased variational center should fail the VSBC symmetry check."""
         result = vsbc_diagnostic(
-            random.PRNGKey(123),
+            random.key(123),
             _normal_model,
             _fixed_biased_guide,
             numpyro.optim.Adam(0.01),
@@ -226,7 +226,7 @@ class TestVSBCDiagnostic:
 
         guide = AutoNormal(multi_model)
         result = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             multi_model,
             guide,
             numpyro.optim.Adam(0.01),
@@ -244,7 +244,7 @@ class TestVSBCDiagnostic:
 
     def test_data_dependent_guide_uses_simulated_observations(self):
         """Direct observed-data args should receive the simulated observations."""
-        rng_key = random.PRNGKey(0)
+        rng_key = random.key(0)
         num_simulations = 4
         result = vsbc_diagnostic(
             rng_key,
@@ -273,7 +273,7 @@ class TestVSBCDiagnostic:
         """Bound direct observed args should fail fast instead of misrouting."""
         with pytest.raises(ValueError, match="Conflicting bound arguments"):
             vsbc_diagnostic(
-                random.PRNGKey(0),
+                random.key(0),
                 _misrouting_model,
                 _misrouting_guide,
                 numpyro.optim.Adam(0.01),
@@ -288,7 +288,7 @@ class TestVSBCDiagnostic:
     def test_alias_observed_arg_allows_other_fixed_hyperparameters(self):
         """Alias-style observed args should still work with fixed non-data kwargs."""
         result = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _scaled_obs_model,
             _scaled_data_guide,
             numpyro.optim.Adam(0.01),
@@ -305,7 +305,7 @@ class TestVSBCDiagnostic:
     def test_bound_direct_observed_data_is_cleared_with_explicit_mapper(self):
         """Bound direct observed data should be cleared when a mapper is supplied."""
         baseline = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _vector_obs_model,
             _fixed_data_dependent_guide,
             numpyro.optim.Adam(0.01),
@@ -317,7 +317,7 @@ class TestVSBCDiagnostic:
             num_samples=4000,
         )
         reused_data = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _vector_obs_model,
             _fixed_data_dependent_guide,
             numpyro.optim.Adam(0.01),
@@ -336,7 +336,7 @@ class TestVSBCDiagnostic:
     def test_bound_container_observed_data_is_cleared_for_prior_predictive(self):
         """Bound container data should not affect simulated datasets."""
         baseline = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _single_obs_container_model,
             _single_obs_container_guide,
             numpyro.optim.Adam(0.01),
@@ -348,7 +348,7 @@ class TestVSBCDiagnostic:
             num_samples=4000,
         )
         reused_data = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _single_obs_container_model,
             _single_obs_container_guide,
             numpyro.optim.Adam(0.01),
@@ -368,7 +368,7 @@ class TestVSBCDiagnostic:
         """Container-style observed data should require simulated_data_to_args."""
         with pytest.raises(ValueError, match="simulated_data_to_args"):
             vsbc_diagnostic(
-                random.PRNGKey(0),
+                random.key(0),
                 _container_model,
                 _container_data_guide,
                 numpyro.optim.Adam(0.01),
@@ -381,7 +381,7 @@ class TestVSBCDiagnostic:
 
     def test_container_observed_data_mapper_threads_multiple_sites(self):
         """Container mappers should route the intended simulated observations."""
-        rng_key = random.PRNGKey(0)
+        rng_key = random.key(0)
         num_simulations = 4
         result = vsbc_diagnostic(
             rng_key,
@@ -418,7 +418,7 @@ class TestVSBCDiagnostic:
     def test_container_observed_data_mapper_supports_vectorized_dispatch(self):
         """Vectorized dispatch should preserve container-mapper behavior."""
         sequential = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _container_model,
             _container_data_guide,
             numpyro.optim.Adam(0.01),
@@ -430,7 +430,7 @@ class TestVSBCDiagnostic:
             num_samples=20,
         )
         vectorized = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _container_model,
             _container_data_guide,
             numpyro.optim.Adam(0.01),
@@ -475,7 +475,7 @@ class TestVSBCDiagnostic:
         """Container mappers should fail fast on invalid callback contracts."""
         with pytest.raises(ValueError, match=match):
             vsbc_diagnostic(
-                random.PRNGKey(0),
+                random.key(0),
                 _container_model,
                 _container_data_guide,
                 numpyro.optim.Adam(0.01),
@@ -506,7 +506,7 @@ def test_input_validation(kwargs):
     guide = AutoNormal(_normal_model)
     with pytest.raises(ValueError):
         vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _normal_model,
             guide,
             numpyro.optim.Adam(0.01),
@@ -520,7 +520,7 @@ def test_observed_sites_auto_detection_requires_explicit_sites_for_generative_mo
     guide = AutoNormal(_normal_model)
     with pytest.raises(ValueError, match="Unable to infer observed sites"):
         vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _normal_model,
             guide,
             numpyro.optim.Adam(0.01),
@@ -535,7 +535,7 @@ def test_discrete_latents_raise_value_error():
     """VSBC currently supports only continuous latent sample sites."""
     with pytest.raises(ValueError, match="supports only continuous latent"):
         vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _discrete_model,
             _discrete_guide,
             numpyro.optim.Adam(0.01),
@@ -553,7 +553,7 @@ def test_chain_methods(chain_method):
     guide = AutoNormal(_normal_model)
     num_samples = 100
     result = vsbc_diagnostic(
-        random.PRNGKey(42),
+        random.key(42),
         _normal_model,
         guide,
         numpyro.optim.Adam(0.01),
@@ -583,7 +583,7 @@ def test_vector_latent_sites_return_marginal_probabilities():
         numpyro.sample("z", dist.Normal(0.0, 1.0).expand([2]))
 
     result = vsbc_diagnostic(
-        random.PRNGKey(0),
+        random.key(0),
         vector_latent_model,
         vector_guide,
         numpyro.optim.Adam(0.01),
@@ -604,7 +604,7 @@ def test_parallel_fallback():
     guide = AutoNormal(_normal_model)
     with pytest.warns(UserWarning, match="Not enough devices"):
         result = vsbc_diagnostic(
-            random.PRNGKey(0),
+            random.key(0),
             _normal_model,
             guide,
             numpyro.optim.Adam(0.01),

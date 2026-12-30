@@ -61,7 +61,7 @@ def test_psis_diagnostic_normal_model(zdim, scale, khat_range):
     """PSIS k-hat should reflect guide quality for Normal model/guide pairs."""
     guide = normal_guide_factory(zdim, scale)
     khat = psis_diagnostic(
-        random.PRNGKey(0),
+        random.key(0),
         {},
         normal_model,
         guide,
@@ -135,7 +135,7 @@ def test_psis_diagnostic_batching():
     guide = normal_guide_factory(zdim, scale)
 
     khat_full = psis_diagnostic(
-        random.PRNGKey(42),
+        random.key(42),
         {},
         normal_model,
         guide,
@@ -143,7 +143,7 @@ def test_psis_diagnostic_batching():
         num_particles=10_000,
     )
     khat_batched = psis_diagnostic(
-        random.PRNGKey(42),
+        random.key(42),
         {},
         normal_model,
         guide,
@@ -161,7 +161,7 @@ def test_psis_diagnostic_batching_non_divisible():
     guide = normal_guide_factory(zdim, scale)
 
     khat_full = psis_diagnostic(
-        random.PRNGKey(42),
+        random.key(42),
         {},
         normal_model,
         guide,
@@ -169,7 +169,7 @@ def test_psis_diagnostic_batching_non_divisible():
         num_particles=1_000,
     )
     khat_batched = psis_diagnostic(
-        random.PRNGKey(42),
+        random.key(42),
         {},
         normal_model,
         guide,
@@ -189,7 +189,7 @@ def test_psis_diagnostic_rejects_num_particles_below_2(num_particles):
     guide = normal_guide_factory(1, 0.5)
     with pytest.raises(ValueError, match="num_particles must be at least 2"):
         psis_diagnostic(
-            random.PRNGKey(0), {}, normal_model, guide, 1, num_particles=num_particles
+            random.key(0), {}, normal_model, guide, 1, num_particles=num_particles
         )
 
 
@@ -211,7 +211,7 @@ def test_psis_diagnostic_perfect_guide_returns_inf():
         numpyro.sample("z", dist.Normal(0.0, 1.0))
 
     with pytest.warns(match="Not enough tail samples"):
-        khat = psis_diagnostic(random.PRNGKey(0), {}, model, guide, num_particles=1_000)
+        khat = psis_diagnostic(random.key(0), {}, model, guide, num_particles=1_000)
     assert khat == float("inf")
 
 
@@ -237,11 +237,11 @@ def test_psis_diagnostic_with_observations():
     # Train briefly so param_map is non-empty
     optimizer = numpyro.optim.Adam(0.1)
     svi = SVI(model, guide, optimizer, Trace_ELBO())
-    svi_result = svi.run(random.PRNGKey(0), 500, x_obs)
+    svi_result = svi.run(random.key(0), 500, x_obs)
     params = svi_result.params
 
     khat = psis_diagnostic(
-        random.PRNGKey(1),
+        random.key(1),
         params,
         model,
         guide,

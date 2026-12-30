@@ -210,9 +210,9 @@ def psis_diagnostic(
         >>> from jax import random
         >>> from numpyro.infer import SVI, Trace_ELBO, psis_diagnostic
         >>> svi = SVI(model, guide, optimizer, Trace_ELBO())
-        >>> svi_result = svi.run(random.PRNGKey(0), num_steps, *args)
+        >>> svi_result = svi.run(random.key(0), num_steps, *args)
         >>> khat = psis_diagnostic(
-        ...     random.PRNGKey(1), svi_result.params, model, guide, *args
+        ...     random.key(1), svi_result.params, model, guide, *args
         ... )
 
     .. note::
@@ -221,7 +221,7 @@ def psis_diagnostic(
         (the default of 1000 is usually sufficient). Very few particles
         may not provide enough tail samples for GPD fitting.
 
-    :param jax.random.PRNGKey rng_key: random number generator key.
+    :param jax.random.key rng_key: random number generator key.
     :param dict param_map: dictionary of current parameter values
         (e.g. ``svi_result.params``).
     :param Callable model: NumPyro model.
