@@ -147,10 +147,10 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
         If the data shape remains the same, we can compile `sample_kernel`
         once, and use the same for multiple inference runs.
     :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. Only the default, the euclidean
-        kinetic energy, is supported, since the momentum is drawn from a
-        normal distribution whose covariance is the mass matrix. Any other
-        callable raises a ``ValueError``.
+        inverse mass matrix and momentum. If not provided, the default is
+        euclidean kinetic energy. For any other `kinetic_fn`, the caller must set
+        `HMCState.r` before each step to a draw from the density proportional to
+        ``exp(-kinetic_fn)``, since the momentum is otherwise drawn for the default.
     :param str algo: Whether to run ``HMC`` with fixed number of steps or ``NUTS``
         with adaptive path length. Default is ``NUTS``.
     :return: a tuple of callables (`init_kernel`, `sample_kernel`), the first
@@ -195,13 +195,6 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
     """
     if kinetic_fn is None:
         kinetic_fn = euclidean_kinetic_energy
-    elif kinetic_fn is not euclidean_kinetic_energy:
-        # the momentum is drawn from N(0, M), which matches only this kinetic energy
-        raise ValueError(
-            "Only the default euclidean kinetic energy is supported; please drop the "
-            "`kinetic_fn` argument. To set the mass matrix, use `inverse_mass_matrix` "
-            "or `dense_mass`."
-        )
     vv_update = None
     max_treedepth = None
     wa_update = None
@@ -588,11 +581,8 @@ class HMC(MCMCKernel):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         :meth:`init` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. Only the default, the euclidean
-        kinetic energy, is supported, since the momentum is drawn from a
-        normal distribution whose covariance is the mass matrix. Any other
-        callable raises a ``ValueError``.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.
@@ -686,6 +676,12 @@ class HMC(MCMCKernel):
                     "If both `num_steps` and `trajectory_length` are specified step size can't be adapted",
                     stacklevel=find_stack_level(),
                 )
+        if kinetic_fn not in (None, euclidean_kinetic_energy):
+            # the momentum is drawn from N(0, M), which matches only this kinetic energy
+            raise ValueError(
+                "Only the default euclidean kinetic energy is supported; please drop the "
+                "`kinetic_fn` argument."
+            )
         self._model = model
         self._potential_fn = potential_fn
         self._kinetic_fn = (
@@ -983,11 +979,8 @@ class NUTS(HMC):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         `init_kernel` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. Only the default, the euclidean
-        kinetic energy, is supported, since the momentum is drawn from a
-        normal distribution whose covariance is the mass matrix. Any other
-        callable raises a ``ValueError``.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.

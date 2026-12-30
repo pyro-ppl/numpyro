@@ -237,10 +237,9 @@ def test_kinetic_fn_must_be_euclidean():
     def kinetic_fn(inverse_mass_matrix, r):
         return jnp.sum(inverse_mass_matrix * r**2)
 
-    init_args = (random.key(0), 10, jnp.array(0.0), (), {})
     with pytest.raises(ValueError, match="euclidean kinetic energy"):
-        HMC(potential_fn=potential_fn, kinetic_fn=kinetic_fn).init(*init_args)
-    HMC(potential_fn=potential_fn, kinetic_fn=euclidean_kinetic_energy).init(*init_args)
+        HMC(potential_fn=potential_fn, kinetic_fn=kinetic_fn)
+    HMC(potential_fn=potential_fn, kinetic_fn=euclidean_kinetic_energy)
 
 
 @pytest.mark.parametrize(
