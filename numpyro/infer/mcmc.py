@@ -4,6 +4,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from functools import partial
+import hashlib
 import operator
 from operator import attrgetter
 import os
@@ -281,9 +282,10 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 # Note: Is there a better hash key that we can use?
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
-    # NumPy arrays can be edited in place, so they are keyed by content.
-    if isinstance(x, np.ndarray):
-        return x.shape, x.dtype, x.tobytes()
+    # NumPy arrays can be edited in place, so they are keyed by content. Object arrays
+    # only hold pointers, so they are returned as is: unhashable, hence not cached.
+    if isinstance(x, np.ndarray) and not x.dtype.hasobject:
+        return x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
     if isinstance(x, jnp.ndarray):
         return id(x)
     return x
@@ -469,8 +471,19 @@ class MCMC(object):
         # HMCState returned by hmc.init_kernel
         self._init_state_cache = {}
         self._cache = {}
+        # Private copies of the NumPy arguments used by the functions in `_cache`
+        self._cached_arrays = {}
         self._collection_params = {}
         self._set_collection_params()
+
+    def _copy_array(self, x):
+        # One copy per distinct array, shared by all the cached functions.
+        if not isinstance(x, np.ndarray):
+            return x
+        key = _hashable(x)
+        if key not in self._cached_arrays:
+            self._cached_arrays[key] = x.copy()
+        return self._cached_arrays[key]
 
     def _get_cached_fns(self):
         if self._jit_model_args:
@@ -488,6 +501,7 @@ class MCMC(object):
         except TypeError:
             fns, key = None, None
         if fns is None:
+            use_cache = key is not None and not _is_under_jax_transform()
 
             def ensure_vmap(fn, batch_size=None):
                 def wrapper(x):
@@ -517,12 +531,10 @@ class MCMC(object):
                 sample_fn = partial(_sample_fn_jit_args, sampler=self.sampler)
                 postprocess_fn = _postprocess_fn
             else:
-                # Copy NumPy arrays so that later in-place edits by the caller
-                # cannot reach the cached functions.
-                args, kwargs = jax.tree.map(
-                    lambda x: x.copy() if isinstance(x, np.ndarray) else x,
-                    (self._args, self._kwargs),
-                )
+                args, kwargs = self._args, self._kwargs
+                if use_cache:
+                    # Later in-place edits by the caller must not reach cached functions.
+                    args, kwargs = jax.tree.map(self._copy_array, (args, kwargs))
                 sample_fn = partial(
                     _sample_fn_nojit_args,
                     sampler=self.sampler,
@@ -532,7 +544,7 @@ class MCMC(object):
                 postprocess_fn = partial(_postprocess_fn, args=args, kwargs=kwargs)
 
             fns = sample_fn, postprocess_fn
-            if key is not None and not _is_under_jax_transform():
+            if use_cache:
                 self._cache[key] = fns
         return fns
 
@@ -913,4 +925,5 @@ class MCMC(object):
     def __getstate__(self):
         state = self.__dict__.copy()
         state["_cache"] = {}
+        state["_cached_arrays"] = {}
         return state

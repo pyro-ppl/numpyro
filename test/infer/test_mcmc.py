@@ -1495,13 +1495,21 @@ def test_barker_chains_start_at_init_params():
     assert_allclose(samples[:, 0], x, rtol=1e-2)
 
 
+@pytest.mark.parametrize("num_chains", [1, 2])
 @pytest.mark.parametrize("progress_bar", [False, True])
-def test_numpy_arg_edited_in_place(progress_bar):
+def test_numpy_arg_edited_in_place(progress_bar, num_chains):
     def model(y):
         x = numpyro.sample("x", dist.Normal(0, 100))
         numpyro.sample("y", dist.Normal(x, 1), obs=y)
 
-    mcmc = MCMC(NUTS(model), num_warmup=100, num_samples=100, progress_bar=progress_bar)
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=100,
+        num_samples=100,
+        num_chains=num_chains,
+        chain_method="vectorized",
+    )
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
 
     def posterior_mean(y):
         mcmc.run(random.key(0), y)
@@ -1513,3 +1521,34 @@ def test_numpy_arg_edited_in_place(progress_bar):
     assert_allclose(posterior_mean(y), 50.0, atol=0.2)
     # Same content as the first run, whose array has been edited since.
     assert_allclose(posterior_mean(np.zeros_like(y)), 0.0, atol=0.2)
+
+
+def test_numpy_object_arg_edited_in_place():
+    def model(groups):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        for i, y in enumerate(groups):
+            numpyro.sample(f"y{i}", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=100, num_samples=100)
+    mcmc.progress_bar = True  # the constructor disables it on CI
+
+    groups = np.empty(2, dtype=object)
+    groups[:] = [np.zeros(20, dtype=np.float32), np.zeros(30, dtype=np.float32)]
+    mcmc.run(random.key(0), groups)
+    for y in groups:
+        y[:] = 50.0
+    mcmc.run(random.key(0), groups)
+    assert_allclose(mcmc.get_samples()["x"].mean(), 50.0, atol=0.2)
+
+
+def test_numpy_args_copied_once():
+    def model(x, y):
+        b = numpyro.sample("b", dist.Normal(0, 1))
+        numpyro.sample("y", dist.Normal(b * x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, progress_bar=False)
+    x = np.ones(3, dtype=np.float32)
+    for i in range(3):
+        mcmc.run(random.key(0), x, np.full(3, i + 2, dtype=np.float32))
+    # one copy of `x` and one of each `y`
+    assert len(mcmc._cached_arrays) == 4
