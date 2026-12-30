@@ -350,7 +350,7 @@ class Beta(Distribution):
         2-category :math:`\mathrm{Dirichlet}(\alpha, \beta)`, this method samples from
         the Dirichlet and slices the first component.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -504,7 +504,7 @@ class Cauchy(Distribution):
     ) -> Array:
         r"""Generates samples using the inverse CDF method via :func:`~jax.random.cauchy`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -660,7 +660,7 @@ class Dirichlet(Distribution):
     ) -> Array:
         r"""Generates samples using :func:`~jax.random.dirichlet`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -953,7 +953,7 @@ class Exponential(Distribution):
         r"""Generates samples by scaling standard exponential draws by the
         inverse rate: :math:`X = E / \lambda`, where :math:`E \sim \mathrm{Exp}(1)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1462,7 +1462,7 @@ class GaussianRandomWalk(Distribution):
             X_t = \sigma \sum_{s=0}^{t} \epsilon_s, \qquad
             \epsilon_s \sim \mathcal{N}(0, 1).
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1575,7 +1575,7 @@ class HalfCauchy(Distribution):
         r"""Generates samples by folding a Cauchy draw:
         :math:`X = |Y|` where :math:`Y \sim \mathrm{Cauchy}(0, \sigma)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1685,7 +1685,7 @@ class HalfNormal(Distribution):
         r"""Generates samples by folding a Normal draw:
         :math:`X = |Y|` where :math:`Y \sim \mathcal{N}(0, \sigma^2)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -4539,7 +4539,7 @@ class Normal(Distribution):
         r"""Generates samples via the reparameterization trick:
         :math:`X = \mu + \sigma \epsilon`, where :math:`\epsilon \sim \mathcal{N}(0,1)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -5415,7 +5415,7 @@ class Uniform(Distribution):
         r"""Generates samples via :func:`~jax.random.uniform` on
         :math:`[\mathrm{low}, \mathrm{high})`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]

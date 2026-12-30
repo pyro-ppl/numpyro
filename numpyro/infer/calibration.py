@@ -232,7 +232,7 @@ def _warmup_guide(
     setup uses ``while_loop`` which leaks tracers inside ``lax.map``.
     """
     dummy_data = {}
-    model_trace = trace(seed(model, random.PRNGKey(0))).get_trace(*args, **kwargs)
+    model_trace = trace(seed(model, random.key(0))).get_trace(*args, **kwargs)
     for name in observed_names:
         if name in model_trace and model_trace[name]["type"] == "sample":
             dummy_data[name] = model_trace[name]["value"]
@@ -242,7 +242,7 @@ def _warmup_guide(
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Found non-auxiliary vars")
         svi = SVI(dummy_model, guide, optim, loss)
-        svi.init(random.PRNGKey(0), *warmup_args, **warmup_kwargs)
+        svi.init(random.key(0), *warmup_args, **warmup_kwargs)
 
 
 def vsbc_diagnostic(
@@ -309,7 +309,7 @@ def vsbc_diagnostic(
 
         >>> guide = AutoNormal(model)
         >>> result = vsbc_diagnostic(
-        ...     random.PRNGKey(0), model, guide,
+        ...     random.key(0), model, guide,
         ...     numpyro.optim.Adam(0.01), Trace_ELBO(),
         ...     observed_sites=["obs"],
         ...     num_simulations=50, num_svi_steps=500, num_samples=500,
@@ -318,7 +318,7 @@ def vsbc_diagnostic(
     This diagnostic is computationally expensive because it runs
     ``num_simulations`` independent SVI fits.
 
-    :param jax.random.PRNGKey rng_key: random number generator key.
+    :param jax.random.key rng_key: random number generator key.
     :param Callable model: NumPyro model. Must be generative: when called
         without observed data, it samples from the prior predictive.
     :param Callable guide: NumPyro guide (unfitted). Will be re-initialized

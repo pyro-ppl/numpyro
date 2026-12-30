@@ -2799,7 +2799,7 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
         )
 
         if method in {"sample", "rsample", "sample_with_intermediates"}:
-            fn = lambda: getattr(d, method)(random.PRNGKey(0))  # noqa: E731
+            fn = lambda: getattr(d, method)(random.key(0))  # noqa: E731
         elif method in {"log_prob", "cdf"}:
             # IntervalCensoredDistribution takes an interval (lo, hi) as log_prob
             # input but returns univariate samples, so log_prob(sample) is not
@@ -2808,7 +2808,7 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
                 pytest.skip(
                     "log_prob(sample) is ill-formed for interval-censored dists"
                 )
-            value = d.sample(random.PRNGKey(0))
+            value = d.sample(random.key(0))
             fn = lambda: getattr(d, method)(value)  # noqa: E731
         elif method == "icdf":
             fn = lambda: d.icdf(0.3)  # noqa: E731
@@ -2889,7 +2889,7 @@ def test_numpy_inputs_to_widened_constructors(make_dist):
     # Constructor parameters are annotated ``ArrayLike``; numpy inputs must work
     # without being coerced to jax arrays at construction time.
     d = make_dist()
-    sample = d.sample(random.PRNGKey(0))
+    sample = d.sample(random.key(0))
     assert jnp.isfinite(d.log_prob(sample)).all()
 
 
@@ -2898,7 +2898,7 @@ def test_dense_car_without_scipy(monkeypatch):
     monkeypatch.setitem(sys.modules, "scipy", None)
     adj = np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
     d = dist.CAR(np.zeros(3), 0.5, np.array(1.0), adj)
-    assert jnp.isfinite(d.log_prob(d.sample(random.PRNGKey(0))))
+    assert jnp.isfinite(d.log_prob(d.sample(random.key(0))))
 
 
 @pytest.mark.parametrize(
@@ -3584,7 +3584,7 @@ def test_constraints(constraint, x, expected):
 @pytest.mark.parametrize("event_shape", [(5,), (4, 5)])
 def test_zero_sum_support_of_samples(scale, event_shape):
     d = dist.ZeroSumNormal(scale, event_shape)
-    samples = d.sample(random.PRNGKey(0), (100,))
+    samples = d.sample(random.key(0), (100,))
     mask = d.support(samples)
     assert jnp.shape(mask) == (100,)
     assert jnp.all(mask)

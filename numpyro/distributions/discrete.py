@@ -2462,7 +2462,7 @@ class GeometricProbs(Distribution):
         .. math::
             X = \left\lfloor \frac{\log(1-U)}{\log(1-p)} \right\rfloor.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]

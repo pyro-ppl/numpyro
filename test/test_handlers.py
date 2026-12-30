@@ -991,5 +991,5 @@ def test_handlers_with_string_valued_distribution():
     assert_allclose(ld, expected, rtol=1e-6)
 
     d = dist.Delta(np.array("A"))
-    assert d.sample(random.PRNGKey(0)) == "A"
+    assert d.sample(random.key(0)) == "A"
     assert_allclose(d.log_prob(np.array("A")), 0.0)

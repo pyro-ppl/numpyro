@@ -157,10 +157,10 @@ def test_fori_collect_repeated_mcmc_no_recompilation():
         NUTS(model), num_warmup=5, num_samples=10, num_chains=1, progress_bar=False
     )
 
-    mcmc.run(random.PRNGKey(0))
+    mcmc.run(random.key(0))
     samples1 = mcmc.get_samples()["x"]
 
-    mcmc.run(random.PRNGKey(1))
+    mcmc.run(random.key(1))
     samples2 = mcmc.get_samples()["x"]
 
     assert samples1.shape == (10,)
