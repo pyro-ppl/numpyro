@@ -26,7 +26,7 @@ from numpyro.distributions.continuous import (
 )
 from numpyro.distributions.distribution import Distribution
 from numpyro.distributions.util import (
-    _cdf_within_support,
+    cdf_within_support,
     clamp_probs,
     lazy_property,
     promote_shapes,
@@ -937,7 +937,7 @@ class LeftTruncatedGamma(Distribution):
     def cdf(self, value: ArrayLike) -> Array:
         return _nan_if_degenerate(self._cdf(value), self._normalizer)
 
-    @_cdf_within_support
+    @cdf_within_support
     def _cdf(self, value: ArrayLike) -> Array:
         sf = gammaincc(self.base_dist.concentration, self.base_dist.rate * value)
         return jnp.clip(1 - sf / self._normalizer, 0.0, 1.0)
@@ -1074,7 +1074,7 @@ class RightTruncatedGamma(Distribution):
     def cdf(self, value: ArrayLike) -> Array:
         return _nan_if_degenerate(self._cdf(value), self._normalizer)
 
-    @_cdf_within_support
+    @cdf_within_support
     def _cdf(self, value: ArrayLike) -> Array:
         cdf = gammainc(self.base_dist.concentration, self.base_dist.rate * value)
         return jnp.clip(cdf / self._normalizer, 0.0, 1.0)
@@ -1248,7 +1248,7 @@ class TwoSidedTruncatedGamma(Distribution):
     def cdf(self, value: ArrayLike) -> Array:
         return _nan_if_degenerate(self._cdf(value), self._normalizer)
 
-    @_cdf_within_support
+    @cdf_within_support
     def _cdf(self, value: ArrayLike) -> Array:
         concentration, rate = self.base_dist.concentration, self.base_dist.rate
         truncated_cdf = jnp.where(

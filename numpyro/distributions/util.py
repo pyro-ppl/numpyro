@@ -922,7 +922,7 @@ class lazy_property(object):
         return value
 
 
-def _cdf_within_support(
+def cdf_within_support(
     cdf_fn: Callable[..., Array],
     safe_value: Optional[Callable[[Any], ArrayLike]] = None,
 ) -> Callable[..., Array]:
