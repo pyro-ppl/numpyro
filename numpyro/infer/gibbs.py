@@ -42,6 +42,7 @@ from numpyro.infer.util import (
     potential_energy,
     transform_fn,
 )
+from numpyro.ops.provenance import eval_provenance
 from numpyro.util import cond, fori_loop, identity, is_prng_key
 
 __all__ = [
@@ -248,6 +249,37 @@ def _flat_support_lows(model_trace: TraceT, sites: Sequence[str]) -> np.ndarray:
     return np.concatenate([np.ravel(leaf) for leaf in jax.tree.leaves(lows)])
 
 
+def _check_static_supports(
+    model: ModelT,
+    model_trace: TraceT,
+    sites: Sequence[str],
+    model_args: ModelArgs,
+    model_kwargs: ModelKwargs,
+) -> None:
+    """Raise a `ValueError` if the support of a site in `sites` depends on other latent sites."""
+    latents = {
+        name: model_trace[name]["value"] for name in latent_sample_sites(model_trace)
+    }
+    values = with_conditioning(model_kwargs, latents)[GIBBS_SITES_KWARG]
+
+    def supports(values: SiteValues) -> list[Any]:
+        kwargs = with_conditioning(model_kwargs, values)
+        tr = prototype_trace(model, random.key(0), model_args, kwargs)
+        return [tr[name]["fn"].support for name in sites]
+
+    provenance = eval_provenance(supports, values=values)
+    dynamic = [
+        name for name, deps in zip(sites, provenance) if any(jax.tree.leaves(deps))
+    ]
+    if dynamic:
+        raise ValueError(
+            f"The supports of the discrete sites {dynamic} depend on the values of other "
+            "sites; discrete Gibbs updates do not support value-dependent supports. "
+            "A bound set inside `cond` cannot be checked and counts as dependent; please "
+            "move the site out of `cond`, e.g. `Binomial(4, jnp.where(x > 0, 0.3, 0.7))`."
+        )
+
+
 def subsample_plate_sizes(model_trace: TraceT) -> dict[str, tuple[int, int]]:
     """
     Subsample plates of a trace.
@@ -364,8 +396,8 @@ class Gibbs(MCMCKernel):
     latent is left to an HMC block; blocks are disjoint and non-empty; no site is already
     conditioned by an enclosing composite; `init_params` keys lie in the union (unconstrained
     values for HMC blocks, constrained values otherwise); the model has no subsample plates
-    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); HMC blocks have no value-dependent
-    supports.
+    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); HMC, `DiscreteGibbs` and `MixedHMC`
+    blocks have no value-dependent supports.
 
     .. note:: Each HMC block adapts its step size and mass matrix on its own conditional, so
         blocks should leave `find_heuristic_step_size=False` (the heuristic binds the potential
@@ -1192,7 +1224,7 @@ class DiscreteGibbs(MCMCKernel):
     The potential is the negative log joint of the model at the block's (constrained) values,
     with every other latent site fixed to the conditioning values passed through the model
     keyword arguments; sites marked `infer={"enumerate": "parallel"}` are marginalized exactly
-    as in HMC.
+    as in HMC. The support of each discrete site must not depend on the values of other sites.
 
     :param model: the model.
     :param bool random_walk: uniform proposals over the support instead of the exact
@@ -1278,6 +1310,9 @@ class DiscreteGibbs(MCMCKernel):
                 f"DiscreteGibbs cannot sample the latent sites {others}; condition on them "
                 "or use DiscreteGibbs as a block of Gibbs."
             )
+        _check_static_supports(
+            conditioned(self._model), model_trace, sites, model_args, model_kwargs
+        )
         self._sites = sites
         self._support_sizes_flat = _flat_support_sizes(model_trace, sites)
         self._support_lows_flat = _flat_support_lows(model_trace, sites)

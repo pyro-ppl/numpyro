@@ -4,7 +4,7 @@
 import jax
 from jax.api_util import debug_info, flatten_fun
 from jax.extend.core import Literal
-from jax.extend.core.primitives import call_p, closed_call_p, jit_p
+from jax.extend.core.primitives import call_p, closed_call_p, jit_p, scan_p
 
 try:
     from jax.extend.core.primitives import xla_pmap_p
@@ -92,7 +92,7 @@ def track_deps_jaxpr(jaxpr, provenance_inputs):
 track_deps_rules = {}
 
 
-# Note: Currently, we use default rule for scan_p, cond_p, while_p, remat_p
+# Note: Currently, we use default rule for cond_p, while_p, remat_p
 def _default_track_deps_rules(eqn, provenance_inputs):
     provenance_outputs = frozenset().union(*provenance_inputs)
     return [provenance_outputs] * len(eqn.outvars)
@@ -119,3 +119,26 @@ def track_deps_jit_rule(eqn, provenance_inputs):
 
 
 track_deps_rules[jit_p] = track_deps_jit_rule
+
+
+def track_deps_scan_rule(eqn, provenance_inputs):
+    """Track dependencies through a `scan`, including those passed on by the carry."""
+    jaxpr = eqn.params["jaxpr"].jaxpr
+    # inputs are (consts, carry, xs), outputs are (carry, ys); only xs and ys are sliced
+    num_carry = sum(
+        o.aval.ndim == i.aval.ndim for o, i in zip(eqn.outvars, jaxpr.outvars)
+    )
+    num_xs = sum(o.aval.ndim > i.aval.ndim for o, i in zip(eqn.invars, jaxpr.invars))
+    start = len(jaxpr.invars) - num_xs - num_carry
+
+    # positions of the inputs that each output depends on, within one iteration
+    deps = track_deps_jaxpr(jaxpr, [frozenset({i}) for i in range(len(jaxpr.invars))])
+    # follow the dependencies that the carry passes on to later iterations
+    for i in range(num_carry):
+        pos = start + i
+        deps[i] |= {pos}  # a loop of length 0 returns the initial carry
+        deps = [d | deps[i] if pos in d else d for d in deps]
+    return [frozenset().union(*(provenance_inputs[i] for i in d)) for d in deps]
+
+
+track_deps_rules[scan_p] = track_deps_scan_rule

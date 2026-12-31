@@ -75,6 +75,21 @@ def test_provenance_fori():
     assert eval_provenance(f, x=3, y=2, z=1) == {"x", "y"}
 
 
+def test_provenance_scan():
+    n = jnp.array(3)
+
+    def f(x, y, z):
+        def step(carry, z):
+            a, b = carry
+            return (a + x, b + a), (a, b, -z, n, 3)
+
+        return jax.lax.scan(step, (0.0, y), z)[1]
+
+    # b depends on x only through the carry a; n and 3 are constant
+    expected = ({"x"}, {"x", "y"}, {"z"}, set(), set())
+    assert eval_provenance(f, x=1.0, y=2.0, z=jnp.ones(5)) == expected
+
+
 def test_provenance_vmap():
     def f(x, y):
         del x
