@@ -151,6 +151,7 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
         euclidean kinetic energy. For any other `kinetic_fn`, the caller must set
         `HMCState.r` before each step to a draw from the density proportional to
         ``exp(-kinetic_fn)``, since the momentum is otherwise drawn for the default.
+        With ``algo="HMC"``, `kinetic_fn` must also be even in the momentum.
     :param str algo: Whether to run ``HMC`` with fixed number of steps or ``NUTS``
         with adaptive path length. Default is ``NUTS``.
     :return: a tuple of callables (`init_kernel`, `sample_kernel`), the first
@@ -684,9 +685,7 @@ class HMC(MCMCKernel):
             )
         self._model = model
         self._potential_fn = potential_fn
-        self._kinetic_fn = (
-            kinetic_fn if kinetic_fn is not None else euclidean_kinetic_energy
-        )
+        self._kinetic_fn = euclidean_kinetic_energy
         self._num_steps = num_steps
         self._step_size = float(step_size) if isinstance(step_size, int) else step_size
         self._inverse_mass_matrix = inverse_mass_matrix

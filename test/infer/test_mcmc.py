@@ -231,15 +231,9 @@ def test_improper_normal(max_tree_depth):
 
 def test_kinetic_fn_must_be_euclidean():
     # the momentum is drawn from N(0, M), which is exp(-K) only for the euclidean K
-    def potential_fn(z):
-        return 0.5 * jnp.sum(z**2)
-
-    def kinetic_fn(inverse_mass_matrix, r):
-        return jnp.sum(inverse_mass_matrix * r**2)
-
     with pytest.raises(ValueError, match="euclidean kinetic energy"):
-        HMC(potential_fn=potential_fn, kinetic_fn=kinetic_fn)
-    HMC(potential_fn=potential_fn, kinetic_fn=euclidean_kinetic_energy)
+        NUTS(potential_fn=lambda z: z, kinetic_fn=lambda m_inv, r: r)
+    NUTS(potential_fn=lambda z: z, kinetic_fn=euclidean_kinetic_energy)
 
 
 @pytest.mark.parametrize(
