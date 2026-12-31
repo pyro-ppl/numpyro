@@ -26,6 +26,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
 
 import numpy as np
@@ -425,6 +426,7 @@ class Beta(Distribution):
             self.concentration1 * self.concentration0 / (total**2 * (total + 1))
         )
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function using the regularized incomplete beta function.
 
@@ -433,11 +435,7 @@ class Beta(Distribution):
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return _cdf_within_support(
-            lambda x: betainc(self.concentration1, self.concentration0, x),
-            value,
-            self.support,
-        )
+        return betainc(self.concentration1, self.concentration0, value)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
@@ -1001,6 +999,7 @@ class Exponential(Distribution):
         """
         return jnp.reciprocal(self.rate**2)
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1010,11 +1009,7 @@ class Exponential(Distribution):
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return _cdf_within_support(
-            lambda x: -jnp.expm1(jnp.negative(self.rate) * x),
-            value,
-            self.support,
-        )
+        return -jnp.expm1(jnp.negative(self.rate) * value)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
@@ -1116,6 +1111,7 @@ class Gamma(Distribution):
         """
         return self.concentration / jnp.power(self.rate, 2)
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""If :math:`X \sim \mathrm{Gamma}(\alpha, \lambda)`, then
 
@@ -1127,11 +1123,7 @@ class Gamma(Distribution):
         This method uses regularized incomplete gamma function,
         which is implemented as :func:`~jax.scipy.special.gammainc`.
         """
-        return _cdf_within_support(
-            lambda x: gammainc(self.concentration, self.rate * x),
-            value,
-            self.support,
-        )
+        return gammainc(self.concentration, self.rate * value)
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""If :math:`X \sim \mathrm{Gamma}(\alpha, \lambda)`, then
@@ -1612,6 +1604,7 @@ class HalfCauchy(Distribution):
         """
         return self._cauchy.log_prob(value) + jnp.log(2)
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1621,9 +1614,7 @@ class HalfCauchy(Distribution):
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return _cdf_within_support(
-            lambda x: self._cauchy.cdf(x) * 2 - 1, value, self.support
-        )
+        return self._cauchy.cdf(value) * 2 - 1
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
@@ -1724,6 +1715,7 @@ class HalfNormal(Distribution):
         """
         return self._normal.log_prob(value) + jnp.log(2)
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1736,9 +1728,7 @@ class HalfNormal(Distribution):
         :param value: Value to evaluate.
         :type value: ArrayLike
         """
-        return _cdf_within_support(
-            lambda x: self._normal.cdf(x) * 2 - 1, value, self.support
-        )
+        return self._normal.cdf(value) * 2 - 1
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse cumulative distribution function (Quantile function).
@@ -1828,10 +1818,7 @@ class InverseGamma(TransformedDistribution):
             base_dist, PowerTransform(-1.0), validate_args=validate_args
         )
 
-    def cdf(self, value: ArrayLike) -> Array:
-        # The transforms have a fixed direction, so the support is exact even when
-        # the parameters are traced.
-        return _cdf_within_support(super().cdf, value, self.support)
+    cdf = _cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -1969,6 +1956,7 @@ class Gompertz(Distribution):
             - self.concentration * jnp.expm1(scaled_value)
         )
 
+    @partial(_cdf_within_support, safe_value=lambda self: 1 / self.rate)
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative Distribution Function (CDF) of the Gompertz distribution:
 
@@ -1978,12 +1966,7 @@ class Gompertz(Distribution):
         :param value: Positive point :math:`x` at which to evaluate the CDF.
         :return: Probability that a Gompertz random variable is at most ``value``.
         """
-        return _cdf_within_support(
-            lambda x: -jnp.expm1(-self.concentration * jnp.expm1(x * self.rate)),
-            value,
-            self.support,
-            safe_value=1 / self.rate,
-        )
+        return -jnp.expm1(-self.concentration * jnp.expm1(value * self.rate))
 
     def icdf(self, q: ArrayLike) -> Array:
         r"""Inverse Cumulative Distribution Function (quantile function),
@@ -2764,10 +2747,7 @@ class LogNormal(TransformedDistribution):
             base_dist, ExpTransform(), validate_args=validate_args
         )
 
-    def cdf(self, value: ArrayLike) -> Array:
-        # The transforms have a fixed direction, so the support is exact even when
-        # the parameters are traced.
-        return _cdf_within_support(super().cdf, value, self.support)
+    cdf = _cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -2975,10 +2955,7 @@ class LogUniform(TransformedDistribution):
     def support(self) -> constraints.Constraint:
         return constraints.interval(self.low, self.high)
 
-    def cdf(self, value: ArrayLike) -> Array:
-        # The transforms have a fixed direction, so the support is exact even when
-        # the parameters are traced.
-        return _cdf_within_support(super().cdf, value, self.support)
+    cdf = _cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -4729,10 +4706,7 @@ class Pareto(TransformedDistribution):
         ]
         super(Pareto, self).__init__(base_dist, transforms, validate_args=validate_args)
 
-    def cdf(self, value: ArrayLike) -> Array:
-        # The transforms have a fixed direction, so the support is exact even when
-        # the parameters are traced.
-        return _cdf_within_support(super().cdf, value, self.support)
+    cdf = _cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -4803,10 +4777,7 @@ class RelaxedBernoulliLogits(TransformedDistribution):
         transforms: list[Transform] = [SigmoidTransform()]
         super().__init__(base_dist, transforms, validate_args=validate_args)
 
-    def cdf(self, value: ArrayLike) -> Array:
-        # The transforms have a fixed direction, so the support is exact even when
-        # the parameters are traced.
-        return _cdf_within_support(super().cdf, value, self.support)
+    cdf = _cdf_within_support(TransformedDistribution.cdf)
 
 
 def RelaxedBernoulli(
@@ -5614,18 +5585,16 @@ class Weibull(Distribution):
         ll -= self.concentration * jnp.log(self.scale)
         return ll
 
+    @partial(_cdf_within_support, safe_value=lambda self: self.scale)
     def cdf(self, value: ArrayLike) -> Array:
-        def _cdf(value: ArrayLike) -> Array:
-            scaled_value = (value / self.scale) ** self.concentration
-            # JAX's expm1 JVP uses ans + 1, which rounds to zero in the upper tail.
-            # Use exp there to retain its derivative, and expm1 near zero.
-            return jnp.where(
-                scaled_value < jnp.log(2),
-                -jnp.expm1(-scaled_value),
-                1 - jnp.exp(-scaled_value),
-            )
-
-        return _cdf_within_support(_cdf, value, self.support, safe_value=self.scale)
+        scaled_value = (value / self.scale) ** self.concentration
+        # JAX's expm1 JVP uses ans + 1, which rounds to zero in the upper tail.
+        # Use exp there to retain its derivative, and expm1 near zero.
+        return jnp.where(
+            scaled_value < jnp.log(2),
+            -jnp.expm1(-scaled_value),
+            1 - jnp.exp(-scaled_value),
+        )
 
     @property
     def mean(self) -> Array:
@@ -6782,6 +6751,10 @@ class Levy(Distribution):
         """
         return self.loc + self.scale * jnp.power(ndtri(1 - 0.5 * q), -2)
 
+    @partial(
+        _cdf_within_support,
+        safe_value=lambda self: self.loc + jnp.maximum(self.scale, jnp.abs(self.loc)),
+    )
     def cdf(self, value: ArrayLike) -> Array:
         r"""The cumulative distribution function of Lévy distribution is given by,
 
@@ -6793,12 +6766,8 @@ class Levy(Distribution):
         :param value: samples from Lévy distribution.
         :return: output of the cumulative distribution function evaluated at `value`.
         """
-        return _cdf_within_support(
-            lambda x: 2.0 - 2.0 * ndtr(jnp.sqrt(self.scale / (x - self.loc))),
-            value,
-            self.support,
-            safe_value=self.loc + jnp.maximum(self.scale, jnp.abs(self.loc)),
-        )
+        inv_standardized = self.scale / (value - self.loc)
+        return 2.0 - 2.0 * ndtr(jnp.sqrt(inv_standardized))
 
     @property
     def mean(self) -> Array:
@@ -7105,6 +7074,7 @@ class Dagum(Distribution):
             - (self.concentration + 1.0) * nn.softplus(a_ln_x_m_ln_b)
         )
 
+    @_cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative Distribution Function (CDF) of the Dagum distribution:
 
@@ -7114,15 +7084,11 @@ class Dagum(Distribution):
         :param value: Positive point :math:`x` at which to evaluate the CDF.
         :return: Probability that a Dagum random variable is at most ``value``.
         """
-        return _cdf_within_support(
-            lambda x: jnp.exp(
-                -self.concentration
-                * nn.softplus(
-                    xlogy(self.sharpness, self.scale) - xlogy(self.sharpness, x)
-                )
-            ),
-            value,
-            self.support,
+        return jnp.exp(
+            -self.concentration
+            * nn.softplus(
+                xlogy(self.sharpness, self.scale) - xlogy(self.sharpness, value)
+            )
         )
 
     def icdf(self, q: ArrayLike) -> Array:

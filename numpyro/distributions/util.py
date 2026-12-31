@@ -6,7 +6,7 @@ from collections import namedtuple
 import functools as ft
 from functools import partial, update_wrapper
 import math
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import Any, Callable, Optional
 import warnings
 
 import numpy as np
@@ -19,9 +19,6 @@ from jax.scipy.special import betaln, digamma
 from jax.typing import ArrayLike
 
 from numpyro.util import not_jax_tracer
-
-if TYPE_CHECKING:
-    from numpyro.distributions.constraints import Constraint
 
 
 def array_equiv(a: ArrayLike, b: ArrayLike, static: bool = False):
@@ -568,48 +565,6 @@ def clamp_probs(probs: ArrayLike) -> Array:
     return jnp.clip(probs, finfo.tiny, 1.0 - finfo.eps)
 
 
-def _cdf_within_support(
-    cdf_fn: Callable[[ArrayLike], ArrayLike],
-    value: ArrayLike,
-    support: "Constraint",
-    safe_value: Optional[ArrayLike] = None,
-) -> Array:
-    """
-    Evaluate ``cdf_fn`` on the support and return 0 below and 1 above it.
-
-    Only for continuous distributions: the cdf is taken to be 0 at the lower bound
-    and 1 at the upper bound (``+inf`` if the support is unbounded above). Values
-    outside the support, and the bounds themselves, are replaced by a point strictly
-    inside it before ``cdf_fn`` is called, so that these evaluations cannot leak NaNs
-    into the result or its gradients. Many cdf formulas have infinite derivatives at
-    the bounds.
-
-    :param cdf_fn: Cumulative distribution function, valid on the support.
-    :param value: Value to evaluate.
-    :param support: Support of the distribution, a constraint with a ``lower_bound``
-        and, if it is bounded above, an ``upper_bound``.
-    :param safe_value: Point strictly inside the support that replaces values outside
-        it. Defaults to ``lower_bound + 1`` if the support is unbounded above and to
-        its midpoint otherwise. Pass a point at the scale of the parameters if the
-        default can overflow ``cdf_fn`` or its gradients, or round onto the bound.
-    :return: The cumulative distribution function evaluated at ``value``.
-    """
-    # Expects a support with a lower_bound and, optionally, an upper_bound.
-    low = getattr(support, "lower_bound")
-    high = getattr(support, "upper_bound", None)
-    below = jnp.less_equal(value, low)
-    above = jnp.greater_equal(value, jnp.inf if high is None else high)
-    # Strictly interior points, matching feasible_like of greater_than and interval.
-    interior: ArrayLike = (
-        (low + 1 if high is None else (low + high) / 2)
-        if safe_value is None
-        else safe_value
-    )
-    # The substitute only picks where cdf_fn is evaluated, so it carries no gradient.
-    cdf = cdf_fn(jnp.where(below | above, lax.stop_gradient(interior), value))
-    return jnp.where(below, 0.0, jnp.where(above, 1.0, cdf))
-
-
 def betainc(a, b, x):
     try:
         from tensorflow_probability.substrates.jax.math import betainc as betainc_fn
@@ -965,6 +920,36 @@ class lazy_property(object):
         if not_jax_tracer(value):
             setattr(instance, self.wrapped.__name__, value)
         return value
+
+
+def _cdf_within_support(
+    cdf_fn: Callable[..., Array],
+    safe_value: Optional[Callable[[Any], ArrayLike]] = None,
+) -> Callable[..., Array]:
+    """
+    Decorate the ``cdf`` of a continuous distribution to return 0 at and below the lower
+    bound of its support and 1 at and above the upper bound. The support must define
+    ``_interval_bounds``.
+
+    There ``cdf_fn`` is evaluated at a point strictly inside the support, so that NaNs and
+    infinite derivatives cannot reach the gradients. ``safe_value(self)`` replaces that
+    point if the default can overflow ``cdf_fn`` or round onto the bound.
+    """
+
+    @ft.wraps(cdf_fn)
+    def wrapper(self: Any, value: ArrayLike) -> Array:
+        low, high = self.support._interval_bounds()
+        below, above = jnp.less_equal(value, low), jnp.greater_equal(value, high)
+        if safe_value is None:
+            # The midpoint, or low + 1 if the support is unbounded above. Adding half
+            # the width to low cannot overflow, unlike halving low + high.
+            safe = low + (jnp.where(jnp.isinf(high), low + 2, high) - low) / 2
+        else:
+            safe = safe_value(self)
+        cdf = cdf_fn(self, jnp.where(below | above, lax.stop_gradient(safe), value))
+        return jnp.where(below, 0.0, jnp.where(above, 1.0, cdf))
+
+    return wrapper
 
 
 def validate_sample(log_prob_fn):
