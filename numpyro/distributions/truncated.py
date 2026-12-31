@@ -515,35 +515,118 @@ class TwoSidedTruncatedDistribution(Distribution):
         return self.base_dist.log_prob(value) - self._log_diff_tail_probs
 
     @lazy_property
-    def _cauchy_moments(self) -> tuple[Array, Array]:
-        # With both bounds finite, the standardized variable z has density
-        # 1 / (d * (1 + z**2)) on [z_low, z_high], where d = atan(z_high) - atan(z_low),
-        # so E[z] = log((1 + z_high**2) / (1 + z_low**2)) / (2 * d) and
-        # E[z**2] = (z_high - z_low) / d - 1. With an infinite bound the moments
-        # do not exist, matching the one-sided truncated Cauchy.
+    def cauchy_moments(self) -> tuple[Array, Array]:
+        r"""Mean and variance of a two-sided truncated
+        :class:`~numpyro.distributions.continuous.Cauchy`, as a ``(mean, variance)``
+        pair.
+
+        ``mean`` and ``variance`` return these values for a ``Cauchy`` base. The base
+        is not checked, and the values are wrong for any other base distribution.
+
+        **Moments**
+
+        Let :math:`X` be Cauchy with location :math:`\mu` and scale :math:`\gamma`,
+        truncated to :math:`[a, b]`. The standardized variable
+        :math:`Z = (X - \mu) / \gamma` lies in :math:`[\alpha, \beta]`, where
+        :math:`\alpha = (a - \mu) / \gamma` and :math:`\beta = (b - \mu) / \gamma`, and
+        has density
+
+        .. math::
+            p(z) = \frac{1}{\Delta \, (1 + z^2)}, \qquad
+            \Delta = \arctan\beta - \arctan\alpha.
+
+        With both bounds finite, its first two moments are [1, 2]
+
+        .. math::
+            \mathbb{E}[Z] &= \frac{1}{\Delta} \int_\alpha^\beta \frac{z}{1 + z^2} \, dz
+                = \frac{1}{2 \Delta} \log\frac{1 + \beta^2}{1 + \alpha^2}, \\
+            \mathbb{E}[Z^2] &= \frac{1}{\Delta} \int_\alpha^\beta
+                \left(1 - \frac{1}{1 + z^2}\right) dz
+                = \frac{\beta - \alpha}{\Delta} - 1,
+
+        and the moments of :math:`X = \mu + \gamma Z` follow:
+
+        .. math::
+            \mathbb{E}[X] = \mu + \gamma \, \mathbb{E}[Z], \qquad
+            \operatorname{Var}[X]
+            = \gamma^2 \left(\mathbb{E}[Z^2] - \mathbb{E}[Z]^2\right).
+
+        Where ``low`` or ``high`` is infinite, the integrands do not decay fast
+        enough for the integrals to converge, so neither moment exists and both
+        entries are ``nan``.
+
+        **Evaluation**
+
+        Evaluated as written, these formulas lose digits in floating point, so the
+        code uses equivalent forms:
+
+        - The width :math:`\beta - \alpha` is computed as :math:`(b - a) / \gamma`,
+          which keeps its digits on a narrow interval far from :math:`\mu`.
+        - :math:`\Delta = \operatorname{atan2}(\beta - \alpha, 1 + \alpha\beta)`, the
+          arctangent difference identity [3], which holds here because
+          :math:`0 < \Delta < \pi`. Subtracting the two arctangents cancels when the
+          bounds are close together or in the same tail.
+        - With :math:`r(z) = \sqrt{1 + z^2}`, the identity
+          :math:`\log u = \operatorname{arcsinh}\frac{u - 1/u}{2}` at
+          :math:`u = r(\beta) / r(\alpha)` gives
+
+          .. math::
+              \frac{1}{2} \log\frac{1 + \beta^2}{1 + \alpha^2}
+              = \operatorname{arcsinh}
+              \frac{(\beta - \alpha)(\beta + \alpha)}{2 \, r(\alpha) \, r(\beta)},
+
+          which stays accurate when :math:`|\alpha|` and :math:`|\beta|` are close,
+          where the logarithm of a ratio near one does not.
+        - :math:`\mathbb{E}[Z^2] - \mathbb{E}[Z]^2` cancels on an interval that is
+          narrow compared with :math:`\gamma` or with its distance from :math:`\mu`.
+          Let :math:`m = (\alpha + \beta) / 2` be the midpoint and
+          :math:`h = (\beta - \alpha) / 2` the half-width. When
+          :math:`2h < 1 + |m|`, the substitution :math:`Z = m + h T` gives
+          :math:`\operatorname{Var}[Z] = h^2 \operatorname{Var}[T]`, where :math:`T`
+          has density proportional to :math:`1 / (1 + (m + h t)^2)` on
+          :math:`[-1, 1]`. That variance is between about :math:`0.26` and
+          :math:`1/3`, so nothing cancels. It is computed with the 16-node
+          Gauss-Legendre rule [4], with nodes :math:`t_k` and weights :math:`w_k`:
+
+          .. math::
+              p_k = \frac{w_k / (1 + (m + h t_k)^2)}{\sum_j w_j / (1 + (m + h t_j)^2)},
+              \qquad
+              \operatorname{Var}[Z] \approx h^2 \left[\sum_k p_k t_k^2
+              - \Big(\sum_k p_k t_k\Big)^2\right].
+
+          The poles of the integrand at :math:`z = \pm i` are more than
+          :math:`\sqrt{2} \, h` from the midpoint there, and the truncation error of
+          the rule is about :math:`10^{-13}` in relative terms. On wider intervals
+          the direct formula is used.
+
+        :return: the pair ``(mean, variance)``, each of shape ``batch_shape``.
+
+        **References:**
+
+        1. Nadarajah, S., & Kotz, S. (2006). A truncated Cauchy distribution.
+           *International Journal of Mathematical Education in Science and
+           Technology*, 37(5), 605-608. https://doi.org/10.1080/00207390600595223
+        2. Olive, D. J. (2008). *Applied Robust Statistics*, Section 4.4 (the variance
+           printed there lacks the factor 2 in the denominator of the squared term).
+           http://parker.ad.siu.edu/Olive/ol-bookp.htm
+        3. https://en.wikipedia.org/wiki/Atan2#Angle_sum_and_difference_identity
+        4. https://en.wikipedia.org/wiki/Gauss%E2%80%93Legendre_quadrature
+        """
         loc, scale = self.base_dist.loc, self.base_dist.scale
         finite = jnp.isfinite(self.low) & jnp.isfinite(self.high)
         low = jnp.where(finite, self.low, loc - scale)
         high = jnp.where(finite, self.high, loc + scale)
         z_low, z_high = (low - loc) / scale, (high - loc) / scale
-        # Not z_high - z_low, which loses digits on a narrow interval far from loc.
         width = (high - low) / scale
-        # atan2 avoids the cancellation in atan(z_high) - atan(z_low) when both
-        # bounds are in the same tail.
         d = jnp.arctan2(width, 1 + z_low * z_high)
-        # log(r_high / r_low) = arcsinh((r_high**2 - r_low**2) / (2 * r_low * r_high)),
-        # which does not cancel and is smooth where the interval is centered on loc.
         r_low, r_high = jnp.hypot(1.0, z_low), jnp.hypot(1.0, z_high)
         mean_z = jnp.arcsinh(width * (z_high + z_low) / (2 * r_low * r_high)) / d
-        # E[z**2] - E[z]**2 cancels badly when the interval is narrow compared with
-        # scale or with its distance from loc. The density is smooth there, so take the
-        # variance over Gauss-Legendre nodes x in [-1, 1] instead.
         mid = (z_low + z_high) / 2
-        x, w = jnp.array(np.polynomial.legendre.leggauss(16), dtype=mid.dtype)
-        p = w / (1 + (mid[..., None] + width[..., None] / 2 * x) ** 2)
+        t, w = jnp.array(np.polynomial.legendre.leggauss(16), dtype=mid.dtype)
+        p = w / (1 + (mid[..., None] + width[..., None] / 2 * t) ** 2)
         p = p / p.sum(-1, keepdims=True)
-        var_x = (p * x**2).sum(-1) - (p * x).sum(-1) ** 2
-        var_narrow = (width / 2) ** 2 * var_x
+        var_t = (p * t**2).sum(-1) - (p * t).sum(-1) ** 2
+        var_narrow = (width / 2) ** 2 * var_t
         var_direct = width / d - 1 - mean_z**2
         var_z = jnp.where(width < 1 + jnp.abs(mid), var_narrow, var_direct)
         return (
@@ -557,7 +640,7 @@ class TwoSidedTruncatedDistribution(Distribution):
             low_prob, high_prob = self._prob_at_low, self._prob_at_high
             return self.base_dist.loc + (low_prob - high_prob) * self.base_dist.scale**2
         elif isinstance(self.base_dist, Cauchy):
-            mean, _ = self._cauchy_moments
+            mean, _ = self.cauchy_moments
             return mean
         else:
             raise NotImplementedError("mean only available for Normal and Cauchy")
@@ -574,7 +657,7 @@ class TwoSidedTruncatedDistribution(Distribution):
                 - ((low_prob - high_prob) * self.base_dist.scale) ** 2
             )
         elif isinstance(self.base_dist, Cauchy):
-            _, variance = self._cauchy_moments
+            _, variance = self.cauchy_moments
             return variance
         else:
             raise NotImplementedError("variance only available for Normal and Cauchy")
