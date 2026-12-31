@@ -5546,6 +5546,43 @@ def test_two_sided_truncated_cdf(base_dist_class, base_params, low, high):
     assert_allclose(recovered_quantiles, quantiles, atol=1e-5)
 
 
+def test_two_sided_truncated_cauchy_moments():
+    params = np.array(
+        [
+            (0.5, 1.5, -1e4, 2.0),  # one bound much further from loc than the other
+            (-1.0, 1.4e-3, 1000.0, 1000.5),  # narrow, 7e5 scales from loc
+            (0.0, 1.0, 0.0, 0.0625),  # narrow, at loc
+            (0.0, 1.0, 1.0, 4.5),  # about as wide as numerical integration handles
+        ]
+    )
+    loc, scale, low, high = params.T
+    d = dist.TruncatedCauchy(loc, scale, low=low, high=high)
+    for i, (loc_i, scale_i, *bounds) in enumerate(params):
+        pdf = osp.cauchy(loc_i, scale_i).pdf
+        mass, _ = osp_integrate.quad(pdf, *bounds)
+        mean, _ = osp_integrate.quad(lambda x: x * pdf(x) / mass, *bounds)
+        var, _ = osp_integrate.quad(lambda x: (x - mean) ** 2 * pdf(x) / mass, *bounds)
+        assert_allclose(d.mean[i], mean, rtol=1e-5)
+        assert_allclose(d.variance[i], var, rtol=1e-5)
+
+
+def test_two_sided_truncated_cauchy_moments_grad():
+    # An infinite bound must not affect the gradients of the other batch entries.
+    def first(scale, low, high):
+        d = dist.TruncatedCauchy(0.5, scale, low=np.array(low), high=np.array(high))
+        return (d.mean + d.variance)[0]
+
+    mixed = jax.grad(first)(1.5, [-2.0, -np.inf, -2.0], [2.0, 2.0, np.inf])
+    assert_allclose(mixed, jax.grad(first)(1.5, [-2.0], [2.0]), rtol=1e-5)
+
+    # The mean is smooth in loc where the interval is centered on it.
+    def mean(loc):
+        return dist.TruncatedCauchy(loc, 1.0, low=-1.0, high=1.0).mean
+
+    slope, curvature = jax.value_and_grad(jax.grad(mean))(0.0)
+    assert_allclose([slope, curvature], [1 - 2 / np.pi, 0.0], atol=1e-6)
+
+
 @pytest.mark.parametrize("loc, scale", [(0.0, 1.0), (2.0, 0.5), (-1.0, 2.0)])
 @pytest.mark.parametrize(
     "low, high", [(-2.0, 2.0), (-1.0, 1.0), (0.0, 3.0), (None, 2.0), (-2.0, None)]
