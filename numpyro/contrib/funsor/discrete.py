@@ -65,17 +65,26 @@ def _sample_posterior(
     with approx:
         approx_factors = funsor.adjoint.adjoint(sum_op, prod_op, log_prob)
 
-    # construct a result trace to replay against the model
+    # Substitute all sampled latent indices before dropping named enumeration
+    # dimensions: a site's support can depend on an enumerated parent.
+    indices = {
+        name: _get_support_value(approx_factors[log_measures[name]], name)
+        for name, node in model_tr.items()
+        if node["type"] == "sample" and node["infer"].get("enumerate") == "parallel"
+    }
     sample_tr = model_tr.copy()
     for name, node in sample_tr.items():
-        if node["type"] != "sample":
+        if name not in indices:
             continue
-        if node["infer"].get("enumerate") == "parallel":
-            log_measure = approx_factors[log_measures[name]]
-            value = _get_support_value(log_measure, name)
-            node["value"] = funsor.to_data(
-                value, name_to_dim=node["infer"]["name_to_dim"]
-            )
+        support = funsor.to_funsor(
+            node["value"],
+            output=funsor.Reals[node["fn"].event_shape],
+            dim_to_name=node["infer"]["dim_to_name"],
+        )
+        value = support(
+            **{key: index for key, index in indices.items() if key in support.inputs}
+        )
+        node["value"] = funsor.to_data(value, name_to_dim=node["infer"]["name_to_dim"])
 
     data = {
         name: site["value"]
