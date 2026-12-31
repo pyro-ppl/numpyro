@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
-from scipy.stats import t as student_t
+from scipy.stats import ks_2samp, t as student_t
 
 from jax import jacobian, jit, lax, random
 import jax.numpy as jnp
@@ -19,17 +19,20 @@ from numpyro.distributions.hmm import GaussianHMM, IndependentHMM, LinearHMM
 from numpyro.distributions.transforms import AffineTransform, ExpTransform
 import numpyro.handlers as handlers
 from numpyro.infer import MCMC, NUTS, SVI, Trace_ELBO
-from numpyro.infer.autoguide import AutoDiagonalNormal, AutoIAFNormal
+from numpyro.infer.autoguide import AutoDiagonalNormal, AutoIAFNormal, AutoNormal
 from numpyro.infer.reparam import (
     CircularReparam,
     DiscreteCosineReparam,
     ExplicitReparam,
     HaarReparam,
+    LatentStableReparam,
     LinearHMMReparam,
     LocScaleReparam,
     NeuTraReparam,
     ProjectedNormalReparam,
+    StableReparam,
     StudentTReparam,
+    SymmetricStableReparam,
     TransformReparam,
 )
 from numpyro.infer.util import initialize_model, log_density
@@ -1051,3 +1054,155 @@ def test_is_gaussian_noise():
     )
     assert not is_gaussian_noise(dist.StudentT(3.0, jnp.zeros(2), 1.0).to_event(1))
     assert not is_gaussian_noise(dist.Normal(jnp.zeros((2, 2)), 1.0).to_event(2))
+
+
+# Mean and a few absolute moments, since Stable variance is infinite.
+def get_stable_moments(x):
+    points = jnp.array([-4.0, -1.0, 0.0, 1.0, 4.0]).reshape((-1,) + (1,) * x.ndim)
+    return jnp.concatenate([x.mean(0, keepdims=True), jnp.abs(x - points).mean(1)])
+
+
+@pytest.mark.parametrize("shape", [(), (4,), (2, 3)], ids=str)
+@pytest.mark.parametrize("reparam", [SymmetricStableReparam, StableReparam])
+def test_stable_moments(reparam, shape):
+    rng = np.random.default_rng(0)
+    stability = rng.uniform(1.6, 1.9, shape)
+    if reparam is SymmetricStableReparam:
+        skew = np.zeros(shape)
+    else:
+        skew = rng.uniform(-0.5, 0.5, shape)
+        if shape:  # edge case of zero skew
+            skew[..., 0] = 0.0
+    scale = rng.uniform(0.5, 1.0, shape)
+    loc = rng.uniform(-1.0, 1.0, shape)
+
+    def model(stability, scale, loc, skew):
+        with numpyro.plate_stack("plates", shape):
+            with numpyro.plate("particles", 200000):
+                return numpyro.sample("x", dist.Stable(stability, skew, scale, loc))
+
+    def get_expected_probe(*params):
+        with handlers.seed(rng_seed=0):
+            return get_stable_moments(model(*params))
+
+    def get_actual_probe(*params):
+        with handlers.seed(rng_seed=1):
+            with handlers.reparam(config={"x": reparam()}):
+                return get_stable_moments(model(*params))
+
+    params = (stability, scale, loc, skew)
+    argnums = (0, 1, 2) if reparam is SymmetricStableReparam else (0, 1, 2, 3)
+    assert_allclose(get_actual_probe(*params), get_expected_probe(*params), atol=0.07)
+    expected_grads = jacobian(get_expected_probe, argnums)(*params)
+    actual_grads = jacobian(get_actual_probe, argnums)(*params)
+    for i, atol in zip(argnums, [0.3, 0.1, 0.1, 0.3]):
+        assert_allclose(actual_grads[i], expected_grads[i], atol=atol)
+
+
+_STABILITIES = [0.4, 0.8, 0.99, 1.0, 1.01, 1.3, 1.7, 2.0]
+
+
+@pytest.mark.parametrize(
+    "reparam, stability, skew",
+    [
+        (reparam, stability, skew)
+        for reparam in [LatentStableReparam, StableReparam]
+        for stability in _STABILITIES
+        for skew in [-1.0, -0.5, 0.0, 0.5, 1.0]
+    ]
+    + [(SymmetricStableReparam, stability, 0.0) for stability in _STABILITIES],
+)
+def test_stable_distribution(reparam, stability, skew):
+    def model():
+        with numpyro.plate("particles", 20000):
+            return numpyro.sample("x", dist.Stable(stability, skew))
+
+    with handlers.seed(rng_seed=0):
+        expected = model()
+    with handlers.seed(rng_seed=1):
+        with handlers.reparam(config={"x": reparam()}):
+            actual = model()
+    assert ks_2samp(expected, actual).pvalue > 0.01
+
+
+def test_latent_stable_reparam_is_deterministic():
+    def model():
+        return numpyro.sample("x", dist.Stable(1.5, 0.3))
+
+    model = handlers.reparam(model, config={"x": LatentStableReparam()})
+    trace = handlers.trace(handlers.seed(model, rng_seed=0)).get_trace()
+    assert trace["x"]["type"] == "deterministic"
+    assert set(trace) == {"x", "x_uniform", "x_exponential"}
+
+    with pytest.raises(AssertionError, match="observe"):
+        handlers.seed(
+            handlers.reparam(
+                lambda: numpyro.sample("x", dist.Stable(1.5, 0.3), obs=1.0),
+                config={"x": LatentStableReparam()},
+            ),
+            rng_seed=0,
+        )()
+
+
+@pytest.mark.parametrize("reparam", [SymmetricStableReparam, StableReparam])
+def test_stable_reparam_observed(reparam):
+    data = dist.Stable(1.5, 0.0).sample(random.key(0), (10,))
+
+    def model():
+        with numpyro.plate("data", 10):
+            numpyro.sample("x", dist.Stable(1.5, 0.0), obs=data)
+
+    model = handlers.reparam(model, config={"x": reparam()})
+    trace = handlers.trace(handlers.seed(model, rng_seed=0)).get_trace()
+    assert trace["x"]["is_observed"]
+    assert_allclose(trace["x"]["value"], data)
+    latents = {
+        k: v["value"]
+        for k, v in trace.items()
+        if v["type"] == "sample" and not v["is_observed"]
+    }
+    assert jnp.isfinite(log_density(model, (), {}, latents)[0])
+
+
+def test_symmetric_stable_reparam_requires_zero_skew():
+    def model():
+        numpyro.sample("x", dist.Stable(1.5, 0.3))
+
+    with pytest.raises(ValueError, match="skew=0"):
+        handlers.seed(
+            handlers.reparam(model, config={"x": SymmetricStableReparam()}),
+            rng_seed=0,
+        )()
+
+
+@pytest.mark.parametrize("subsample", [False, True], ids=["full", "subsample"])
+@pytest.mark.parametrize(
+    "reparam", [LatentStableReparam, SymmetricStableReparam, StableReparam]
+)
+def test_stable_reparam_svi_smoke(reparam, subsample):
+    def model():
+        with handlers.reparam(config={"x": reparam()}):
+            with numpyro.plate("plate", 10, subsample_size=3 if subsample else None):
+                return numpyro.sample("x", dist.Stable(1.5, 0.0))
+
+    svi = SVI(model, AutoNormal(model), Adam(0.01), Trace_ELBO())
+    state = svi.init(random.key(0))
+    assert jnp.isfinite(svi.evaluate(state))
+
+
+def test_stable_reparam_nuts_smoke():
+    data = dist.Stable(1.2, 0.5, 2.0, 1.0).sample(random.key(0), (50,))
+
+    def model(data):
+        stability = numpyro.sample("stability", dist.Uniform(0.5, 2.0))
+        skew = numpyro.sample("skew", dist.Uniform(-1.0, 1.0))
+        scale = numpyro.sample("scale", dist.LogNormal(0.0, 1.0))
+        loc = numpyro.sample("loc", dist.Normal(0.0, 5.0))
+        with numpyro.plate("data", len(data)):
+            numpyro.sample("obs", dist.Stable(stability, skew, scale, loc), obs=data)
+
+    model = handlers.reparam(model, config={"obs": StableReparam()})
+    mcmc = MCMC(NUTS(model), num_warmup=50, num_samples=50, progress_bar=False)
+    mcmc.run(random.key(1), data)
+    samples = mcmc.get_samples()
+    assert all(jnp.all(jnp.isfinite(v)) for v in samples.values())

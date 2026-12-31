@@ -114,3 +114,26 @@ Linear Hidden Markov Models
     :show-inheritance:
     :member-order: bysource
     :special-members: __call__
+
+Stable Distributions
+--------------------
+.. autoclass:: numpyro.infer.reparam.LatentStableReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+    :special-members: __call__
+
+.. autoclass:: numpyro.infer.reparam.SymmetricStableReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+    :special-members: __call__
+
+.. autoclass:: numpyro.infer.reparam.StableReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+    :special-members: __call__
