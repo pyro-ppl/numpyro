@@ -21,7 +21,7 @@ from numpyro.contrib.funsor.enum_messenger import NamedMessenger, plate as enum_
 from numpyro.contrib.funsor.infer_util import log_density
 import numpyro.distributions as dist
 from numpyro.infer import MCMC, NUTS, init_to_median
-from numpyro.infer.util import potential_energy
+from numpyro.infer.util import potential_energy, unconstrain_fn
 from numpyro.ops.indexing import Vindex
 from numpyro.primitives import _PYRO_STACK
 
@@ -261,6 +261,8 @@ def test_scan_enum_reverse_substitute(reverse, history):
     # potential_energy reads unconstrained values through _scan_current_index
     pe = potential_energy(enum(model), (), {}, {"w": w}, enum=True)
     assert_allclose(pe, -expected, rtol=1e-5)
+    # the trace holds only the steps after the first 2 * history - 1
+    assert_allclose(unconstrain_fn(enum(model), (), {}, {"w": w})["w"], w)
 
 
 @pytest.mark.filterwarnings("ignore:scan\\(reverse=True\\):UserWarning")

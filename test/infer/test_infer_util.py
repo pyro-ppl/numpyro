@@ -34,6 +34,7 @@ from numpyro.infer.util import (
     compute_log_probs,
     constrain_fn,
     find_valid_initial_params,
+    get_transforms,
     init_params_from_values,
     initialize_model,
     log_density,
@@ -446,6 +447,7 @@ def test_constrain_unconstrain():
     )
 
     actual_constrained_samples = constrain_fn(model, (), {}, params)
+    assert get_transforms(model, (), {}, actual_constrained_samples) == inv_transforms
     actual_unconstrained_samples = unconstrain_fn(
         model, (), {}, actual_constrained_samples
     )
@@ -470,9 +472,30 @@ def test_unconstrain_fn_uses_handled_values():
 
     # an enclosing handler changes the value of "x", as log_density and constrain_fn see
     with handlers.substitute(data={"x": 3.0}):
-        actual = unconstrain_fn(model, (), {}, {"x": jnp.array(7.0)})
+        actual = unconstrain_fn(model, (), {}, {"x": jnp.array(7.0), "extra": 1.0})
 
     assert_allclose(actual["x"], jnp.log(3.0))
+    assert actual["extra"] == 1.0
+
+
+def test_unconstrain_fn_scan():
+    def submodel():
+        def step(carry, _):
+            return carry, numpyro.sample("x", dist.HalfNormal(2.0))
+
+        scan(step, None, None, length=3)
+
+    def model():
+        submodel()
+        handlers.scope(submodel, prefix="a")()
+
+    params = {"x": jnp.array(9.0), "a/x": jnp.array([1.0, 2.0, 3.0])}
+    actual = unconstrain_fn(handlers.seed(model, 0), (), {}, params)
+
+    assert actual["x"].shape == (3,)  # repeated for every step
+    assert_allclose(actual["x"], jnp.log(params["x"]))
+    # the scoped site is not mixed up with "x" and not sampled from the prior
+    assert_allclose(actual["a/x"], jnp.log(params["a/x"]))
 
 
 def test_model_with_mask_false():
