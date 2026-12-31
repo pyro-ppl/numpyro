@@ -148,7 +148,10 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
         once, and use the same for multiple inference runs.
     :param kinetic_fn: Python callable that returns the kinetic energy given
         inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+        euclidean kinetic energy. For any other `kinetic_fn`, the caller must set
+        `HMCState.r` before each step to a draw from the density proportional to
+        ``exp(-kinetic_fn)``, since the momentum is otherwise drawn for the default.
+        With ``algo="HMC"``, `kinetic_fn` must also be even in the momentum.
     :param str algo: Whether to run ``HMC`` with fixed number of steps or ``NUTS``
         with adaptive path length. Default is ``NUTS``.
     :return: a tuple of callables (`init_kernel`, `sample_kernel`), the first
@@ -579,9 +582,8 @@ class HMC(MCMCKernel):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         :meth:`init` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.
@@ -675,11 +677,15 @@ class HMC(MCMCKernel):
                     "If both `num_steps` and `trajectory_length` are specified step size can't be adapted",
                     stacklevel=find_stack_level(),
                 )
+        if kinetic_fn not in (None, euclidean_kinetic_energy):
+            # the momentum is drawn from N(0, M), which matches only this kinetic energy
+            raise ValueError(
+                "Only the default euclidean kinetic energy is supported; please drop the "
+                "`kinetic_fn` argument."
+            )
         self._model = model
         self._potential_fn = potential_fn
-        self._kinetic_fn = (
-            kinetic_fn if kinetic_fn is not None else euclidean_kinetic_energy
-        )
+        self._kinetic_fn = euclidean_kinetic_energy
         self._num_steps = num_steps
         self._step_size = float(step_size) if isinstance(step_size, int) else step_size
         self._inverse_mass_matrix = inverse_mass_matrix
@@ -972,9 +978,8 @@ class NUTS(HMC):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         `init_kernel` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.
