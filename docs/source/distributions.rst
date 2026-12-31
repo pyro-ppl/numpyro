@@ -1143,6 +1143,14 @@ AffineTransform
     :show-inheritance:
     :member-order: bysource
 
+CatTransform
+^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.CatTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 CholeskyTransform
 ^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.CholeskyTransform
@@ -1289,6 +1297,14 @@ RecursiveLinearTransform
     :show-inheritance:
     :member-order: bysource
 
+ReshapeTransform
+^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.ReshapeTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 ScaledUnitLowerCholeskyTransform
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.ScaledUnitLowerCholeskyTransform
@@ -1332,6 +1348,14 @@ SoftplusTransform
 StickBreakingTransform
 ^^^^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.StickBreakingTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+UnpackTransform
+^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.UnpackTransform
     :members:
     :undoc-members:
     :show-inheritance:
