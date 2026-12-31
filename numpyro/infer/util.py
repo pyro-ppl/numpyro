@@ -292,15 +292,37 @@ def unconstrain_fn(model, model_args, model_kwargs, params):
     this function applies the right transformation to convert parameter values
     from constrained space to unconstrained space.
 
+    If an enclosing handler changes the value of a latent site, the changed value is
+    transformed. For a site inside `scan`, a single value is repeated for every step,
+    and steps missing from a shorter series are sampled from the prior. Sites in a
+    scoped `scan` or `cond`, or in an enumerated `scan`, are transformed as given.
+
     :param model: a callable containing NumPyro primitives.
     :param tuple model_args: args provided to the model.
     :param dict model_kwargs: kwargs provided to the model.
     :param dict params: dictionary of constrained values keyed by site
         names.
-    :return: `dict` of transformation keyed by site names.
+    :return: `dict` of unconstrained values keyed by site names.
     """
-    transforms = get_transforms(model, model_args, model_kwargs, params)
-    return transform_fn(transforms, params, invert=True)
+
+    def substitute_fn(site):
+        value = params.get(site["name"])
+        # an enumerated `scan` records only part of a series under the site name
+        if value is not None and "_scan_id" not in site.get("infer", {}):
+            site["_params_name"] = site["name"]
+        return value
+
+    transforms, _, _, model_trace = _get_model_transforms(
+        substitute(model, substitute_fn=substitute_fn), model_args, model_kwargs
+    )
+    # a site `params` did not reach (e.g. in a scoped `scan`) holds a prior draw
+    values = {
+        k: model_trace[k]["value"]
+        if k in transforms and model_trace[k].get("_params_name") == k
+        else v
+        for k, v in params.items()
+    }
+    return transform_fn(transforms, values, invert=True)
 
 
 def _unconstrain_reparam(params, site):
