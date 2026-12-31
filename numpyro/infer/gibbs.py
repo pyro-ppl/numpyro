@@ -257,33 +257,26 @@ def _check_static_supports(
     model_kwargs: ModelKwargs,
 ) -> None:
     """Raise a `ValueError` if the support of a site in `sites` depends on other latent sites."""
-    values = {
-        **model_kwargs.get(GIBBS_SITES_KWARG, {}),
-        **{
-            name: model_trace[name]["value"]
-            for name in latent_sample_sites(model_trace)
-        },
+    latents = {
+        name: model_trace[name]["value"] for name in latent_sample_sites(model_trace)
     }
+    values = with_conditioning(model_kwargs, latents)[GIBBS_SITES_KWARG]
 
-    def support_bounds(values: SiteValues) -> list[list[Any]]:
-        with trace() as tr, seed(rng_seed=0):
-            model(*model_args, **with_conditioning(model_kwargs, values))
-        return [
-            [
-                getattr(tr[name]["fn"].support, bound, 0)
-                for bound in ("lower_bound", "upper_bound")
-            ]
-            for name in sites
-        ]
+    def supports(values: SiteValues) -> list[Any]:
+        kwargs = with_conditioning(model_kwargs, values)
+        tr = prototype_trace(model, random.key(0), model_args, kwargs)
+        return [tr[name]["fn"].support for name in sites]
 
-    provenance = eval_provenance(support_bounds, values=values)
+    provenance = eval_provenance(supports, values=values)
     dynamic = [
-        name for name, deps in zip(sites, provenance) if frozenset().union(*deps)
+        name for name, deps in zip(sites, provenance) if any(jax.tree.leaves(deps))
     ]
     if dynamic:
         raise ValueError(
             f"The supports of the discrete sites {dynamic} depend on the values of other "
-            "sites; discrete Gibbs updates do not support value-dependent supports."
+            "sites; discrete Gibbs updates do not support value-dependent supports. "
+            "A bound set inside `cond` cannot be checked and counts as dependent; please "
+            "move the site out of `cond`, e.g. `Binomial(4, jnp.where(x > 0, 0.3, 0.7))`."
         )
 
 
@@ -403,8 +396,8 @@ class Gibbs(MCMCKernel):
     latent is left to an HMC block; blocks are disjoint and non-empty; no site is already
     conditioned by an enclosing composite; `init_params` keys lie in the union (unconstrained
     values for HMC blocks, constrained values otherwise); the model has no subsample plates
-    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); HMC blocks have no value-dependent
-    supports.
+    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); HMC, `DiscreteGibbs` and `MixedHMC`
+    blocks have no value-dependent supports.
 
     .. note:: Each HMC block adapts its step size and mass matrix on its own conditional, so
         blocks should leave `find_heuristic_step_size=False` (the heuristic binds the potential
