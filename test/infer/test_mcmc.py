@@ -1587,3 +1587,22 @@ def test_numpy_masked_args_with_different_masks():
     mcmc.run(random.key(0), np.ma.masked_array(values, mask=values))
     # 50 failures observed: the posterior is Beta(1, 51)
     assert_allclose(mcmc.get_samples()["p"].mean(), 1 / 52, atol=0.02)
+
+
+@pytest.mark.parametrize("num_chains", [1, 2])
+def test_dict_arg_keeps_key_order(num_chains):
+    orders = set()
+
+    def model(data):
+        orders.add(tuple(data))
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=1,
+        num_samples=1,
+        num_chains=num_chains,
+        chain_method="vectorized",
+    )
+    mcmc.run(random.key(0), {"b": np.zeros(2), "a": np.ones(2)})
+    assert orders == {("b", "a")}

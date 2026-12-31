@@ -933,12 +933,12 @@ class HMC(MCMCKernel):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running HMC.
         """
-        assert self._sample_fn is not None, "`init` must be called before `sample`."
+        sample_fn = self._sample_fn
+        assert sample_fn is not None, "`init` must be called before `sample`."
         if is_prng_key(state.rng_key):
-            return self._sample_fn(state, model_args, model_kwargs)
-        return vmap(self._sample_fn, in_axes=(0, None, None))(
-            state, model_args, model_kwargs
-        )
+            return sample_fn(state, model_args, model_kwargs)
+        # closed over, not passed through `vmap`, which sorts dict keys
+        return vmap(lambda s: sample_fn(s, model_args, model_kwargs))(state)
 
     def __getstate__(self):
         state = self.__dict__.copy()

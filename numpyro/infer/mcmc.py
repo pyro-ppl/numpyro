@@ -284,14 +284,16 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 # Note: Is there a better hash key that we can use?
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
-    # NumPy arrays can be edited in place, so they are keyed by content. The bytes miss
-    # state in object arrays (pointers) and subclasses (e.g. a mask), so these are
-    # returned as is: unhashable, hence not cached.
-    if type(x) is np.ndarray and not x.dtype.hasobject:
-        return x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
-    if isinstance(x, jnp.ndarray):
+    # Plain NumPy arrays are shared copies from `_copy_array`: same content, same `id`.
+    # Other NumPy arrays are returned as is: unhashable, hence not cached.
+    if isinstance(x, jnp.ndarray) or _is_plain_array(x):
         return id(x)
     return x
+
+
+def _is_plain_array(x):
+    # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask).
+    return type(x) is np.ndarray and not x.dtype.hasobject
 
 
 # Private copies of NumPy arguments, freed with the last function that uses them.
@@ -301,9 +303,9 @@ _array_copies = weakref.WeakValueDictionary()
 def _copy_array(x):
     if not isinstance(x, np.ndarray):
         return x
-    key = _hashable(x)
-    if key is x:
+    if not _is_plain_array(x):
         return deepcopy(x)
+    key = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
     copy = _array_copies.get(key)
     if copy is None:
         copy = _array_copies[key] = x.copy()
@@ -554,10 +556,6 @@ class MCMC(object):
         return fns
 
     def _get_cached_init_state(self, rng_key, args, kwargs):
-        if (
-            not self._init_state_cache
-        ):  # only `_compile` fills it; skip hashing the arrays
-            return None
         rng_key = (_hashable(rng_key),)
         args = jax.tree.map(lambda x: _hashable(x), args)
         kwargs = jax.tree.map(lambda x: _hashable(x), tuple(sorted(kwargs.items())))
@@ -641,8 +639,10 @@ class MCMC(object):
             rng_key, *args, extra_fields=extra_fields, init_params=init_params, **kwargs
         )
         rng_key = (_hashable(rng_key),)
-        args = jax.tree.map(lambda x: _hashable(x), args)
-        kwargs = jax.tree.map(lambda x: _hashable(x), tuple(sorted(kwargs.items())))
+        args = jax.tree.map(lambda x: _hashable(x), self._args)
+        kwargs = jax.tree.map(
+            lambda x: _hashable(x), tuple(sorted(self._kwargs.items()))
+        )
         key = rng_key + args + kwargs
         try:
             if not _is_under_jax_transform():
@@ -792,7 +792,9 @@ class MCMC(object):
             lambda x: lax.convert_element_type(x, jnp.result_type(x)), init_params
         )
         # The caller may edit its arrays while JAX is still computing, or before a later run.
-        args, kwargs = jax.tree.map(_copy_array, (args, kwargs))
+        # Not `jax.tree.map`: it sorts dict keys and drops attributes that are not in the pytree.
+        leaves = jax.tree.leaves((args, kwargs))
+        args, kwargs = deepcopy((args, kwargs), {id(x): _copy_array(x) for x in leaves})
         self._args = args
         self._kwargs = kwargs
         init_state = self._get_cached_init_state(rng_key, args, kwargs)
