@@ -5,6 +5,8 @@
 import math
 from typing import Callable, Optional, Union, cast
 
+import numpy as np
+
 import jax
 from jax import Array, lax
 import jax.numpy as jnp
@@ -341,8 +343,8 @@ class TwoSidedTruncatedDistribution(Distribution):
     :param high: the upper truncation point.
 
     .. note::
-        ``mean`` and ``variance`` are computed in closed form for a ``Normal`` or
-        ``Cauchy`` base, and any other base raises ``NotImplementedError``. With a
+        ``mean`` and ``variance`` are only computed for a ``Normal`` or ``Cauchy``
+        base, and any other base raises ``NotImplementedError``. With a
         ``Cauchy`` base they are ``nan`` where ``low`` or ``high`` is infinite, since
         the moments do not exist there.
     """
@@ -521,45 +523,32 @@ class TwoSidedTruncatedDistribution(Distribution):
         # do not exist, matching the one-sided truncated Cauchy.
         loc, scale = self.base_dist.loc, self.base_dist.scale
         finite = jnp.isfinite(self.low) & jnp.isfinite(self.high)
-        z_low = jnp.where(finite, (self.low - loc) / scale, -1.0)
-        z_high = jnp.where(finite, (self.high - loc) / scale, 1.0)
-        width = z_high - z_low
+        low = jnp.where(finite, self.low, loc - scale)
+        high = jnp.where(finite, self.high, loc + scale)
+        z_low, z_high = (low - loc) / scale, (high - loc) / scale
+        # Not z_high - z_low, which loses digits on a narrow interval far from loc.
+        width = (high - low) / scale
         # atan2 avoids the cancellation in atan(z_high) - atan(z_low) when both
         # bounds are in the same tail.
         d = jnp.arctan2(width, 1 + z_low * z_high)
-        # log((1 + z_high**2) / (1 + z_low**2)) with the smaller square in the
-        # denominator, so the log1p argument is never close to -1. The sign comes
-        # from a where rather than jnp.sign, whose derivative is zero.
-        z_sum = z_high + z_low
-        log_ratio = jnp.where(z_sum >= 0, 1.0, -1.0) * jnp.log1p(
-            width * jnp.abs(z_sum) / (1 + jnp.minimum(z_low**2, z_high**2))
-        )
-        mean_z = log_ratio / (2 * d)
+        # log(r_high / r_low) = arcsinh((r_high**2 - r_low**2) / (2 * r_low * r_high)),
+        # which does not cancel and is smooth where the interval is centered on loc.
+        r_low, r_high = jnp.hypot(1.0, z_low), jnp.hypot(1.0, z_high)
+        mean_z = jnp.arcsinh(width * (z_high + z_low) / (2 * r_low * r_high)) / d
         # E[z**2] - E[z]**2 cancels badly when the interval is narrow compared with
-        # its distance from loc. With z = tan(theta), theta is uniform on
-        # [atan(z_low), atan(z_high)], so in that regime use the series of
-        # Var(tan(theta)) in the half-width h = d / 2, where t is the tangent of the
-        # midpoint angle: tan((A + B) / 2) = (sin A + sin B) / (cos A + cos B).
-        r_low, r_high = jnp.sqrt(1 + z_low**2), jnp.sqrt(1 + z_high**2)
-        t = (z_low * r_high + z_high * r_low) / (r_low + r_high)
-        t2 = t**2
-        h2 = (d / 2) ** 2
-        series = 1 + h2 * (
-            2 * (3 + 11 * t2) / 15
-            + h2
-            * (
-                (17 + 152 * t2 + 183 * t2**2) / 105
-                + h2 * 2 * (155 + 2454 * t2 + 6597 * t2**2 + 4554 * t2**3) / 4725
-            )
-        )
-        var_series = (1 + t2) ** 2 * h2 / 3 * series
+        # scale or with its distance from loc. The density is smooth there, so take the
+        # variance over Gauss-Legendre nodes x in [-1, 1] instead.
+        mid = (z_low + z_high) / 2
+        x, w = jnp.array(np.polynomial.legendre.leggauss(16), dtype=mid.dtype)
+        p = w / (1 + (mid[..., None] + width[..., None] / 2 * x) ** 2)
+        p = p / p.sum(-1, keepdims=True)
+        var_x = (p * x**2).sum(-1) - (p * x).sum(-1) ** 2
+        var_narrow = (width / 2) ** 2 * var_x
         var_direct = width / d - 1 - mean_z**2
-        var_z = jnp.where((d / 2) * (1 + jnp.abs(t)) < 0.2, var_series, var_direct)
-        mean = jnp.where(finite, loc + scale * mean_z, jnp.nan)
-        variance = jnp.where(finite, scale**2 * var_z, jnp.nan)
+        var_z = jnp.where(width < 1 + jnp.abs(mid), var_narrow, var_direct)
         return (
-            jnp.broadcast_to(mean, self.batch_shape),
-            jnp.broadcast_to(variance, self.batch_shape),
+            jnp.where(finite, loc + scale * mean_z, jnp.nan),
+            jnp.where(finite, scale**2 * var_z, jnp.nan),
         )
 
     @property
@@ -634,8 +623,8 @@ def TruncatedDistribution(
         are accepted with the same caveat as ``low``.
 
     .. note::
-        ``mean`` and ``variance`` are available in closed form for a ``Normal`` base,
-        and for a ``Cauchy`` base when both bounds are finite. A one-sided truncated
+        ``mean`` and ``variance`` are available for a ``Normal`` base, and for a
+        ``Cauchy`` base when both bounds are finite. A one-sided truncated
         ``Cauchy`` has no finite moments and returns ``nan``; any other base raises
         ``NotImplementedError``.
 
@@ -710,12 +699,12 @@ def TruncatedCauchy(
     :param high: upper truncation point, or None to not truncate from above.
 
     .. note::
-        With both bounds finite, ``mean`` and ``variance`` are computed in closed
-        form. A one-sided truncated Cauchy has no finite moments, so they return
-        ``nan``. The moments use products of the standardized bounds
-        :math:`(a - \mu) / \gamma` and :math:`(b - \mu) / \gamma`, which overflow in
-        float32 once either exceeds about ``1.8e19`` in magnitude; pass ``None`` for an
-        open side rather than a very large bound.
+        ``mean`` and ``variance`` are finite when both bounds are. A one-sided
+        truncated Cauchy has no finite moments, so they return ``nan``. In float32 they
+        overflow once a standardized bound, :math:`(a - \mu) / \gamma` or
+        :math:`(b - \mu) / \gamma`, exceeds about ``1e18`` in magnitude, and the
+        gradient of ``variance`` does beyond about ``1e10``; pass ``None`` for an open
+        side rather than a very large bound.
     """
     return TruncatedDistribution(
         Cauchy(loc, scale), low=low, high=high, validate_args=validate_args

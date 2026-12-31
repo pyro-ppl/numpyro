@@ -5552,14 +5552,20 @@ def test_two_sided_truncated_cdf(base_dist_class, base_params, low, high):
         (0.5, 1.5, -1.0, 2.0),
         (0.0, 1.0, -10.0, 3.0),
         (0.0, 1.0, 5.0, 6.0),
-        # |low| much larger than |high|, and the mirrored interval
+        # |low| much larger than |high|
         (0.0, 1.0, -1e4, 1.0),
-        (0.0, 1.0, -1.0, 1e4),
         (0.0, 1.0, -1e4, -1.0),
         # narrow intervals far from loc
         (0.0, 1.0, 100.0, 100.125),
         (0.0, 1.0, -1000.0625, -1000.0),
         (2.0, 0.5, 30.0, 30.25),
+        # bounds whose standardized values are rounded
+        (-1.0, 3.0, 1000.0, 1000.5),
+        # bounds very far from loc in units of scale
+        (0.0, 1e-3, 1000.0, 1100.0),
+        # narrow at loc, and just below the switch to the closed form of the variance
+        (0.0, 1.0, 0.0, 0.0625),
+        (0.0, 1.0, 1.0, 4.5),
         (np.array([0.0, 1.0]), 2.0, -3.0, np.array([1.0, 4.0])),
     ],
 )
@@ -5577,7 +5583,7 @@ def test_two_sided_truncated_cauchy_moments(loc, scale, low, high):
         expected_mean.append(mean_i)
         expected_variance.append(var_i)
     assert_allclose(d.mean, np.reshape(expected_mean, d.batch_shape), rtol=1e-5)
-    assert_allclose(d.variance, np.reshape(expected_variance, d.batch_shape), rtol=1e-4)
+    assert_allclose(d.variance, np.reshape(expected_variance, d.batch_shape), rtol=1e-5)
 
     # Reflecting the interval about loc negates the mean offset and keeps the variance.
     mirrored = dist.TruncatedCauchy(
@@ -5595,15 +5601,14 @@ def test_two_sided_truncated_cauchy_moments_grad():
     for low, high in [(-1.0, 1.0), (-1e4, 1.0), (100.0, 100.125)]:
         grads = jax.grad(mean_var, argnums=(0, 1))(low, high)
         assert all(jnp.isfinite(g) for g in grads)
-    # Mirrored intervals give mirrored gradients of the mean.
-    grad_mean = jax.grad(
-        lambda low, high: dist.TruncatedCauchy(0.0, 1.0, low=low, high=high).mean,
-        argnums=(0, 1),
-    )
-    g_low, g_high = grad_mean(-1e4, 1.0)
-    m_low, m_high = grad_mean(-1.0, 1e4)
-    assert_allclose(g_low, m_high, rtol=1e-5)
-    assert_allclose(g_high, m_low, rtol=1e-5)
+
+    # Centered on loc, the mean has slope 1 / pi in each bound and no curvature in loc.
+    def mean(loc, low, high):
+        return dist.TruncatedCauchy(loc, 1.0, low=low, high=high).mean
+
+    slopes = jax.grad(mean, argnums=(1, 2))(0.0, -1.0, 1.0)
+    assert_allclose(slopes, np.full(2, 1 / np.pi), rtol=1e-5)
+    assert_allclose(jax.grad(jax.grad(mean))(0.0, -1.0, 1.0), 0.0, atol=1e-6)
 
 
 def test_two_sided_truncated_cauchy_moments_infinite_bound():
@@ -5613,6 +5618,25 @@ def test_two_sided_truncated_cauchy_moments_infinite_bound():
     assert jnp.isnan(d.mean[1]) and jnp.isnan(d.variance[1])
     d = dist.TruncatedCauchy(0.0, 1.0, low=-1.0, high=np.inf)
     assert jnp.isnan(d.mean) and jnp.isnan(d.variance)
+
+
+@pytest.mark.parametrize("moment", ["mean", "variance"])
+def test_two_sided_truncated_cauchy_moments_infinite_bound_grad(moment):
+    def first(scale, low, high):
+        d = dist.TruncatedCauchy(0.5, scale, low=np.array(low), high=np.array(high))
+        return getattr(d, moment)[0]
+
+    mixed = jax.grad(first)(1.5, [-2.0, -np.inf, -2.0], [2.0, 2.0, np.inf])
+    alone = jax.grad(first)(1.5, [-2.0], [2.0])
+    assert_allclose(mixed, alone, rtol=1e-5)
+
+
+def test_two_sided_truncated_cauchy_moments_vmap_constructed():
+    low = np.array([-1.0, -2.0])
+    d = jax.vmap(lambda x: dist.TruncatedCauchy(0.0, 1.0, low=x, high=1.0))(low)
+    expected = dist.TruncatedCauchy(0.0, 1.0, low=low, high=1.0)
+    assert_allclose(d.mean, expected.mean, rtol=1e-6)
+    assert_allclose(d.variance, expected.variance, rtol=1e-6)
 
 
 @pytest.mark.parametrize("loc, scale", [(0.0, 1.0), (2.0, 0.5), (-1.0, 2.0)])
