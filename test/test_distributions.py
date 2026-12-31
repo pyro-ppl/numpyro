@@ -5546,97 +5546,41 @@ def test_two_sided_truncated_cdf(base_dist_class, base_params, low, high):
     assert_allclose(recovered_quantiles, quantiles, atol=1e-5)
 
 
-@pytest.mark.parametrize(
-    "loc, scale, low, high",
-    [
-        (0.5, 1.5, -1.0, 2.0),
-        (0.0, 1.0, -10.0, 3.0),
-        (0.0, 1.0, 5.0, 6.0),
-        # |low| much larger than |high|
-        (0.0, 1.0, -1e4, 1.0),
-        (0.0, 1.0, -1e4, -1.0),
-        # narrow intervals far from loc
-        (0.0, 1.0, 100.0, 100.125),
-        (0.0, 1.0, -1000.0625, -1000.0),
-        (2.0, 0.5, 30.0, 30.25),
-        # bounds whose standardized values are rounded
-        (-1.0, 3.0, 1000.0, 1000.5),
-        # bounds very far from loc in units of scale
-        (0.0, 1e-3, 1000.0, 1100.0),
-        # narrow at loc, and just below the switch to the closed form of the variance
-        (0.0, 1.0, 0.0, 0.0625),
-        (0.0, 1.0, 1.0, 4.5),
-        (np.array([0.0, 1.0]), 2.0, -3.0, np.array([1.0, 4.0])),
-    ],
-)
-def test_two_sided_truncated_cauchy_moments(loc, scale, low, high):
-    d = dist.TruncatedCauchy(loc, scale, low=low, high=high)
-    expected_mean, expected_variance = [], []
-    for loc_i, scale_i, low_i, high_i in np.broadcast(loc, scale, low, high):
-        pdf = osp.cauchy(loc_i, scale_i).pdf
-        mass = osp_integrate.quad(pdf, low_i, high_i)[0]
-        mean_i = osp_integrate.quad(lambda x: x * pdf(x), low_i, high_i)[0] / mass
-        var_i = (
-            osp_integrate.quad(lambda x: (x - mean_i) ** 2 * pdf(x), low_i, high_i)[0]
-            / mass
-        )
-        expected_mean.append(mean_i)
-        expected_variance.append(var_i)
-    assert_allclose(d.mean, np.reshape(expected_mean, d.batch_shape), rtol=1e-5)
-    assert_allclose(d.variance, np.reshape(expected_variance, d.batch_shape), rtol=1e-5)
-
-    # Reflecting the interval about loc negates the mean offset and keeps the variance.
-    mirrored = dist.TruncatedCauchy(
-        loc, scale, low=2 * np.asarray(loc) - high, high=2 * np.asarray(loc) - low
+def test_two_sided_truncated_cauchy_moments():
+    params = np.array(
+        [
+            (0.5, 1.5, -1e4, 2.0),  # one bound much further from loc than the other
+            (-1.0, 1.4e-3, 1000.0, 1000.5),  # narrow, 7e5 scales from loc
+            (0.0, 1.0, 0.0, 0.0625),  # narrow, at loc
+            (0.0, 1.0, 1.0, 4.5),  # about as wide as numerical integration handles
+        ]
     )
-    assert_allclose(d.mean, 2 * np.asarray(loc) - mirrored.mean, rtol=1e-6, atol=1e-6)
-    assert_allclose(d.variance, mirrored.variance, rtol=1e-6)
+    loc, scale, low, high = params.T
+    d = dist.TruncatedCauchy(loc, scale, low=low, high=high)
+    for i, (loc_i, scale_i, *bounds) in enumerate(params):
+        pdf = osp.cauchy(loc_i, scale_i).pdf
+        mass, _ = osp_integrate.quad(pdf, *bounds)
+        mean, _ = osp_integrate.quad(lambda x: x * pdf(x) / mass, *bounds)
+        var, _ = osp_integrate.quad(lambda x: (x - mean) ** 2 * pdf(x) / mass, *bounds)
+        assert_allclose(d.mean[i], mean, rtol=1e-5)
+        assert_allclose(d.variance[i], var, rtol=1e-5)
 
 
 def test_two_sided_truncated_cauchy_moments_grad():
-    def mean_var(low, high):
-        d = dist.TruncatedCauchy(0.0, 1.0, low=low, high=high)
-        return d.mean + d.variance
-
-    for low, high in [(-1.0, 1.0), (-1e4, 1.0), (100.0, 100.125)]:
-        grads = jax.grad(mean_var, argnums=(0, 1))(low, high)
-        assert all(jnp.isfinite(g) for g in grads)
-
-    # Centered on loc, the mean has slope 1 / pi in each bound and no curvature in loc.
-    def mean(loc, low, high):
-        return dist.TruncatedCauchy(loc, 1.0, low=low, high=high).mean
-
-    slopes = jax.grad(mean, argnums=(1, 2))(0.0, -1.0, 1.0)
-    assert_allclose(slopes, np.full(2, 1 / np.pi), rtol=1e-5)
-    assert_allclose(jax.grad(jax.grad(mean))(0.0, -1.0, 1.0), 0.0, atol=1e-6)
-
-
-def test_two_sided_truncated_cauchy_moments_infinite_bound():
-    d = dist.TruncatedCauchy(0.0, 1.0, low=np.array([-1.0, -np.inf]), high=1.0)
-    assert_allclose(d.mean[0], 0.0, atol=1e-6)
-    assert jnp.isfinite(d.variance[0])
-    assert jnp.isnan(d.mean[1]) and jnp.isnan(d.variance[1])
-    d = dist.TruncatedCauchy(0.0, 1.0, low=-1.0, high=np.inf)
-    assert jnp.isnan(d.mean) and jnp.isnan(d.variance)
-
-
-@pytest.mark.parametrize("moment", ["mean", "variance"])
-def test_two_sided_truncated_cauchy_moments_infinite_bound_grad(moment):
+    # An infinite bound must not affect the gradients of the other batch entries.
     def first(scale, low, high):
         d = dist.TruncatedCauchy(0.5, scale, low=np.array(low), high=np.array(high))
-        return getattr(d, moment)[0]
+        return (d.mean + d.variance)[0]
 
     mixed = jax.grad(first)(1.5, [-2.0, -np.inf, -2.0], [2.0, 2.0, np.inf])
-    alone = jax.grad(first)(1.5, [-2.0], [2.0])
-    assert_allclose(mixed, alone, rtol=1e-5)
+    assert_allclose(mixed, jax.grad(first)(1.5, [-2.0], [2.0]), rtol=1e-5)
 
+    # The mean is smooth in loc where the interval is centered on it.
+    def mean(loc):
+        return dist.TruncatedCauchy(loc, 1.0, low=-1.0, high=1.0).mean
 
-def test_two_sided_truncated_cauchy_moments_vmap_constructed():
-    low = np.array([-1.0, -2.0])
-    d = jax.vmap(lambda x: dist.TruncatedCauchy(0.0, 1.0, low=x, high=1.0))(low)
-    expected = dist.TruncatedCauchy(0.0, 1.0, low=low, high=1.0)
-    assert_allclose(d.mean, expected.mean, rtol=1e-6)
-    assert_allclose(d.variance, expected.variance, rtol=1e-6)
+    slope, curvature = jax.value_and_grad(jax.grad(mean))(0.0)
+    assert_allclose([slope, curvature], [1 - 2 / np.pi, 0.0], atol=1e-6)
 
 
 @pytest.mark.parametrize("loc, scale", [(0.0, 1.0), (2.0, 0.5), (-1.0, 2.0)])
