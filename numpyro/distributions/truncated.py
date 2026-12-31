@@ -28,6 +28,7 @@ from numpyro.distributions.continuous import (
 )
 from numpyro.distributions.distribution import Distribution
 from numpyro.distributions.util import (
+    cdf_within_support,
     clamp_probs,
     lazy_property,
     promote_shapes,
@@ -1064,13 +1065,12 @@ class LeftTruncatedGamma(Distribution):
         return jnp.where(jnp.greater_equal(q, 1.0), jnp.inf, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         sf = gammaincc(self.base_dist.concentration, self.base_dist.rate * value)
-        cdf = jnp.where(
-            jnp.less(value, self.low),
-            0.0,
-            jnp.clip(1 - sf / self._normalizer, 0.0, 1.0),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(1 - sf / self._normalizer, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""
@@ -1202,13 +1202,12 @@ class RightTruncatedGamma(Distribution):
         return jnp.where(invalid, jnp.nan, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         cdf = gammainc(self.base_dist.concentration, self.base_dist.rate * value)
-        cdf = jnp.where(
-            jnp.greater(value, self.high),
-            1.0,
-            jnp.clip(cdf / self._normalizer, 0.0, 1.0),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(cdf / self._normalizer, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""
@@ -1377,6 +1376,10 @@ class TwoSidedTruncatedGamma(Distribution):
         return jnp.where(invalid, jnp.nan, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         concentration, rate = self.base_dist.concentration, self.base_dist.rate
         truncated_cdf = jnp.where(
             self._use_upper_tail,
@@ -1385,16 +1388,7 @@ class TwoSidedTruncatedGamma(Distribution):
             (gammainc(concentration, rate * value) - self._cdf_at_low)
             / self._normalizer,
         )
-        cdf = jnp.where(
-            jnp.less(value, self.low),
-            0.0,
-            jnp.where(
-                jnp.greater(value, self.high),
-                1.0,
-                jnp.clip(truncated_cdf, 0.0, 1.0),
-            ),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(truncated_cdf, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""

@@ -6,7 +6,7 @@ from collections import namedtuple
 import functools as ft
 from functools import partial, update_wrapper
 import math
-from typing import Any
+from typing import Any, Callable, Optional
 import warnings
 
 import numpy as np
@@ -920,6 +920,36 @@ class lazy_property(object):
         if not_jax_tracer(value):
             setattr(instance, self.wrapped.__name__, value)
         return value
+
+
+def cdf_within_support(
+    cdf_fn: Callable[..., Array],
+    safe_value: Optional[Callable[[Any], ArrayLike]] = None,
+) -> Callable[..., Array]:
+    """
+    Decorate the ``cdf`` of a continuous distribution to return 0 at and below the lower
+    bound of its support and 1 at and above the upper bound. The support must define
+    ``_interval_bounds``.
+
+    There ``cdf_fn`` is evaluated at a point strictly inside the support, so that NaNs and
+    infinite derivatives cannot reach the gradients. ``safe_value(self)`` replaces that
+    point if the default can overflow ``cdf_fn`` or round onto the bound.
+    """
+
+    @ft.wraps(cdf_fn)
+    def wrapper(self: Any, value: ArrayLike) -> Array:
+        low, high = self.support._interval_bounds()
+        below, above = jnp.less_equal(value, low), jnp.greater_equal(value, high)
+        if safe_value is None:
+            # The midpoint, or low + 1 if the support is unbounded above. Adding half
+            # the width to low cannot overflow, unlike halving low + high.
+            safe = low + (jnp.where(jnp.isinf(high), low + 2, high) - low) / 2
+        else:
+            safe = safe_value(self)
+        cdf = cdf_fn(self, jnp.where(below | above, lax.stop_gradient(safe), value))
+        return jnp.where(below, 0.0, jnp.where(above, 1.0, cdf))
+
+    return wrapper
 
 
 def validate_sample(log_prob_fn):

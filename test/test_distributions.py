@@ -6749,14 +6749,6 @@ def test_truncated_gamma_cdf_icdf_round_trip(concentration, rate, low, high):
     assert_allclose(d.cdf(d.icdf(q)), q, atol=1e-5)
 
 
-def test_truncated_gamma_cdf_edges():
-    d = dist.TruncatedGamma(2.0, 1.0, low=1.0, high=3.0)
-    assert_allclose(d.cdf(jnp.array(0.5)), 0.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(3.5)), 1.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(1.0)), 0.0, atol=1e-6)
-    assert_allclose(d.cdf(jnp.array(3.0)), 1.0, atol=1e-6)
-
-
 @pytest.mark.parametrize("concentration, rate, low, high", _TRUNCATED_GAMMA_CASES)
 def test_truncated_gamma_sample(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
@@ -6918,7 +6910,7 @@ def test_truncated_gamma_underflowed_normalizer():
     d = dist.TruncatedGamma(2.0, 1.0, low=120.0, high=130.0)
     log_prob = d.log_prob(jnp.array(125.0))
     assert jnp.isneginf(log_prob)
-    assert jnp.isnan(d.cdf(jnp.array(125.0)))
+    assert jnp.isnan(d.cdf(jnp.array([50.0, 125.0, 200.0]))).all()
 
     grad = jax.grad(
         lambda a: dist.TruncatedGamma(a, 1.0, low=120.0, high=130.0).log_prob(
@@ -7457,3 +7449,50 @@ def test_skew_multivariate_normal_broadcasting(
             + osp.norm.logcdf(scaled @ (values[i] - locs[i]))
         )
     assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "jax_dist, params, low, high",
+    [
+        (dist.Beta, (2.0, 3.0), 0.0, 1.0),
+        (dist.Dagum, (2.0, 2.0, 3.0), 0.0, np.inf),
+        (dist.Exponential, (2.0,), 0.0, np.inf),
+        (dist.Gamma, (0.5, 1.5), 0.0, np.inf),
+        # In float32, the default substitute overflows here and for Weibull, and
+        # rounds onto loc for Levy.
+        (dist.Gompertz, (2.0, 100.0), 0.0, np.inf),
+        (dist.HalfCauchy, (1.0,), 0.0, np.inf),
+        (dist.HalfNormal, (1.0,), 0.0, np.inf),
+        (dist.InverseGamma, (2.0, 1.5), 0.0, np.inf),
+        (dist.Levy, (1e10, 100.0), 1e10, np.inf),
+        (dist.LogNormal, (0.3, 1.0), 0.0, np.inf),
+        (dist.LogUniform, (1.0, 10.0), 1.0, 10.0),
+        (dist.Pareto, (2.0, 3.0), 2.0, np.inf),
+        (dist.RelaxedBernoulliLogits, (2.0, -1.0), 0.0, 1.0),
+        (_TruncatedGamma, (2.0, 1.5, 0.5, None), 0.5, np.inf),
+        (_TruncatedGamma, (0.5, 1.5, None, 3.0), 0.0, 3.0),
+        (_TruncatedGamma, (2.0, 1.5, 0.5, 3.0), 0.5, 3.0),
+        (dist.Weibull, (1e-4, 10.0), 0.0, np.inf),
+    ],
+)
+def test_cdf_outside_support(jax_dist, params, low, high):
+    def evaluate(params, value):
+        return jax_dist(*params).cdf(value)
+
+    offsets = np.array([0.0, 0.5, np.inf])
+    value = np.concatenate([low - offsets, high + offsets])
+    assert_array_equal(evaluate(params, value), np.repeat([0.0, 1.0], 3))
+    # Reverse mode, because forward mode drops NaNs from the unselected where branch.
+    derivatives = jax.jacrev(evaluate, argnums=(0, 1))(params, value)
+    for derivative in jax.tree.leaves(derivatives):
+        assert_array_equal(derivative, 0.0)
+    assert jnp.isnan(evaluate(params, np.nan))
+
+
+def test_transformed_cdf_traced_negative_scale():
+    # Under jit this support comes out as greater_than(5), because AffineTransform
+    # assumes scale > 0 for a traced scale, so the base-class cdf must not use it.
+    d = dist.TransformedDistribution(
+        dist.Normal(0.0, 1.0), biject_to(constraints.less_than(5.0))
+    )
+    assert_allclose(jax.jit(lambda d: d.cdf(4.0))(d), 0.5, rtol=1e-6)
