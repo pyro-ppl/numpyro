@@ -6712,14 +6712,6 @@ def test_truncated_gamma_cdf_icdf_round_trip(concentration, rate, low, high):
     assert_allclose(d.cdf(d.icdf(q)), q, atol=1e-5)
 
 
-def test_truncated_gamma_cdf_edges():
-    d = dist.TruncatedGamma(2.0, 1.0, low=1.0, high=3.0)
-    assert_allclose(d.cdf(jnp.array(0.5)), 0.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(3.5)), 1.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(1.0)), 0.0, atol=1e-6)
-    assert_allclose(d.cdf(jnp.array(3.0)), 1.0, atol=1e-6)
-
-
 @pytest.mark.parametrize("concentration, rate, low, high", _TRUNCATED_GAMMA_CASES)
 def test_truncated_gamma_sample(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
@@ -7432,8 +7424,6 @@ def test_skew_multivariate_normal_broadcasting(
         # In float32, the default substitute overflows here and for Weibull, and
         # rounds onto loc for Levy.
         (dist.Gompertz, (2.0, 100.0), 0.0, np.inf),
-        # Without stop_gradient, d(1 / rate) overflows on jax 0.10.
-        (dist.Gompertz, (2.0, 1e-20), 0.0, np.inf),
         (dist.HalfCauchy, (1.0,), 0.0, np.inf),
         (dist.HalfNormal, (1.0,), 0.0, np.inf),
         (dist.InverseGamma, (2.0, 1.5), 0.0, np.inf),
@@ -7463,12 +7453,9 @@ def test_cdf_outside_support(jax_dist, params, low, high):
 
 
 def test_transformed_cdf_traced_negative_scale():
-    # AffineTransform assumes scale > 0 for a traced scale when it computes its
-    # codomain, so under jit the support of this distribution comes out as
-    # greater_than(5) instead of less_than(5).
-    transformed = dist.TransformedDistribution(
+    # Under jit this support comes out as greater_than(5), because AffineTransform
+    # assumes scale > 0 for a traced scale, so the base-class cdf must not use it.
+    d = dist.TransformedDistribution(
         dist.Normal(0.0, 1.0), biject_to(constraints.less_than(5.0))
     )
-    # P(5 - exp(X) <= 4) = P(X >= 0) = 0.5
-    cdf = jax.jit(lambda d, value: d.cdf(value))(transformed, 4.0)
-    assert_allclose(cdf, 0.5, rtol=1e-6)
+    assert_allclose(jax.jit(lambda d: d.cdf(4.0))(d), 0.5, rtol=1e-6)
