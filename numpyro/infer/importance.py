@@ -28,6 +28,7 @@ from jax import device_get, random
 import jax.numpy as jnp
 
 from numpyro.handlers import seed, substitute, trace
+from numpyro.infer.gibbs import subsample_plate_sizes
 from numpyro.infer.util import get_importance_trace
 
 __all__ = ["PSISResult", "psis_diagnostic", "psis_weights"]
@@ -35,17 +36,14 @@ __all__ = ["PSISResult", "psis_diagnostic", "psis_weights"]
 
 PSISResult = namedtuple("PSISResult", ["samples", "log_weights", "khat"])
 r"""
-A :func:`~collections.namedtuple` returned by :func:`psis_weights` with fields:
- - **samples** - dict mapping unobserved model sample site names and model
-   deterministic site names to JAX arrays of shape
-   ``(num_particles, *site_shape)`` (excluding observed sites and guide-only
-   auxiliary sites such as ``_auto_latent``).
- - **log_weights** - 1-D ``float64`` :class:`numpy.ndarray` of shape
-   ``(num_particles,)`` containing normalized Pareto-smoothed log importance
-   weights (``logsumexp(log_weights) == 0``). A NumPy array is returned so
-   ``float64`` precision is preserved even when JAX defaults to ``float32``.
- - **khat** - scalar Pareto :math:`\hat{k}` diagnostic estimated from the upper
-   tail of the importance weights.
+A :func:`~collections.namedtuple` consisting of the following fields:
+ - **samples** - dict of unobserved ``sample`` and ``deterministic`` model sites,
+   each with shape ``(num_particles, *site_shape)``.
+ - **log_weights** - 1-D ``float64`` :class:`numpy.ndarray` of normalized
+   Pareto-smoothed log weights (keeps ``float64`` precision when JAX defaults to
+   ``float32``).
+ - **khat** - Pareto :math:`\hat{k}` tail diagnostic; ``inf`` when weights are
+   constant, non-finite, or have too few tail samples to fit.
 """
 
 
@@ -146,14 +144,6 @@ def _fit_generalized_pareto_impl(x: np.ndarray) -> tuple[float, float]:
     return float(k), float(sigma)
 
 
-def _logsumexp(x: np.ndarray) -> float:
-    """Numerically stable logsumexp over a 1-D float64 NumPy array."""
-    max_x = float(np.max(x))
-    if not np.isfinite(max_x):
-        return max_x
-    return max_x + float(np.log(np.sum(np.exp(x - max_x))))
-
-
 def _gpd_icdf(p: np.ndarray, k: float, sigma: float) -> np.ndarray:
     """Inverse CDF of the two-parameter GPD (location 0) for p in (0, 1)."""
     if abs(k) < np.finfo(float).eps:
@@ -162,56 +152,18 @@ def _gpd_icdf(p: np.ndarray, k: float, sigma: float) -> np.ndarray:
         return sigma * np.expm1(-k * np.log1p(-p)) / k
 
 
-def _maybe_init_guide(
-    rng_key: jax.Array,
-    param_map: dict[str, jax.Array],
-    guide: Callable,
-    args: tuple,
-    kwargs: dict,
-) -> None:
-    """Initialize uninitialized AutoGuide prototypes outside jax.vmap."""
-    if getattr(guide, "prototype_trace", True) is None:
-        _ = trace(substitute(seed(guide, rng_key), param_map)).get_trace(
-            *args, **kwargs
-        )
-
-
-def _validate_importance_traces(model_tr: dict, guide_tr: dict) -> None:
-    """Validate that model/guide traces are valid for PSIS importance weighting."""
-    model_latents = {
-        name
-        for name, site in model_tr.items()
-        if site["type"] == "sample" and not site.get("is_observed", False)
-    }
-    guide_latents = {
-        name
-        for name, site in guide_tr.items()
-        if site["type"] == "sample"
-        and not site.get("is_observed", False)
-        and not site.get("infer", {}).get("is_auxiliary", False)
-    }
-    missing_latents = sorted(model_latents - guide_latents)
-    if missing_latents:
-        raise ValueError(
-            f"Model latent sample sites are missing from the guide: {missing_latents}."
-        )
-
-    subsampled_plates = sorted(
-        {
-            name
-            for tr in (model_tr, guide_tr)
-            for name, site in tr.items()
-            if site["type"] == "plate"
-            and site["args"][1] is not None
-            and site["args"][1] != site["args"][0]
-        }
+def _is_constant_weights(log_weights: np.ndarray) -> bool:
+    """Whether all log weights are equal within input floating-point rounding."""
+    arr = np.asarray(log_weights)
+    eps = (
+        float(np.finfo(arr.dtype).eps) if np.issubdtype(arr.dtype, np.floating) else 0.0
     )
-    if subsampled_plates:
-        raise ValueError(
-            "PSIS does not support subsampled plates because importance "
-            "weights and local latents are not comparable across minibatches. "
-            f"Found subsampled plates: {subsampled_plates}."
-        )
+    lw = np.asarray(arr, dtype=np.float64)
+    lw_min, lw_max = float(lw.min()), float(lw.max())
+    if not (math.isfinite(lw_min) and math.isfinite(lw_max)):
+        return False
+    tol = min(100.0 * eps * max(1.0, abs(lw_min), abs(lw_max)), 1e-3)
+    return lw_max - lw_min <= tol
 
 
 def _evaluate_particle(
@@ -221,185 +173,121 @@ def _evaluate_particle(
     guide: Callable,
     args: tuple,
     kwargs: dict,
-) -> tuple[dict, jax.Array]:
-    """Trace one model/guide particle and compute raw log importance weight."""
+) -> tuple[dict[str, jax.Array], jax.Array]:
+    """Draw one particle: model draws and raw log weight log p(x,z) - log q(z)."""
     # Separate seeds: guide needs its own randomness for sampling latent sites;
     # model gets an independent seed in case it has stochastic structure beyond
     # the latent sites replayed from the guide (e.g. stochastic control flow).
     model_seed, guide_seed = random.split(rng_key)
     model_tr, guide_tr = get_importance_trace(
-        seed(model, model_seed),
-        seed(guide, guide_seed),
-        args,
-        kwargs,
-        param_map,
+        seed(model, model_seed), seed(guide, guide_seed), args, kwargs, param_map
     )
-    _validate_importance_traces(model_tr, guide_tr)
-    model_lps = [
-        site["log_prob"].sum() for site in model_tr.values() if site["type"] == "sample"
+    # replay draws missing sites from the prior, leaving their log_prob uncanceled in the weight
+    missing = [
+        name
+        for name, site in model_tr.items()
+        if site["type"] == "sample" and not site["is_observed"] and name not in guide_tr
     ]
-    guide_lps = [
-        site["log_prob"].sum() for site in guide_tr.values() if site["type"] == "sample"
-    ]
-    log_model = sum(model_lps[1:], model_lps[0]) if model_lps else jnp.array(0.0)
-    log_guide = sum(guide_lps[1:], guide_lps[0]) if guide_lps else jnp.array(0.0)
-    return model_tr, log_model - log_guide
+    if missing:
+        raise ValueError(
+            f"Model latent sample sites are missing from the guide: {missing}."
+        )
+    subsampled = sorted(
+        subsample_plate_sizes(model_tr) | subsample_plate_sizes(guide_tr)
+    )
+    if subsampled:
+        raise ValueError(
+            "PSIS does not support subsampled plates because importance "
+            "weights and local latents are not comparable across minibatches. "
+            f"Found subsampled plates: {subsampled}."
+        )
+    log_model, log_guide = (
+        sum(site["log_prob"].sum() for site in tr.values() if site["type"] == "sample")
+        for tr in (model_tr, guide_tr)
+    )
+    draws = {
+        name: site["value"]
+        for name, site in model_tr.items()
+        if site["type"] == "deterministic"
+        or (site["type"] == "sample" and not site["is_observed"])
+    }
+    return draws, log_model - log_guide
 
 
-def _trace_importance_particles(
+def _importance_particles(
     rng_key: jax.Array,
     param_map: dict[str, jax.Array],
     model: Callable,
     guide: Callable,
     args: tuple,
     kwargs: dict,
-    *,
     num_particles: int,
     chunk_size: int | None,
-    return_samples: bool,
-) -> tuple[dict[str, jax.Array] | None, np.ndarray]:
-    """Draw batched importance particles and optionally collect model draws."""
+) -> tuple[dict[str, jax.Array], np.ndarray]:
+    """Draw model samples and raw log importance weights for all particles."""
     if num_particles < 2:
         raise ValueError("num_particles must be at least 2.")
+    if chunk_size is None:
+        chunk_size = num_particles
 
-    if chunk_size is not None and chunk_size < 1:
-        raise ValueError("chunk_size must be at least 1.")
-
-    effective_chunk_size = num_particles if chunk_size is None else chunk_size
-
-    _maybe_init_guide(rng_key, param_map, guide, args, kwargs)
+    # Initialize a fresh AutoGuide here so vmap tracers do not leak into its state.
+    if getattr(guide, "prototype_trace", True) is None:
+        trace(substitute(seed(guide, rng_key), param_map)).get_trace(*args, **kwargs)
 
     rng_keys = random.split(rng_key, num_particles)
 
-    if return_samples:
+    def compute_fn(key):
+        return _evaluate_particle(key, param_map, model, guide, args, kwargs)
 
-        def compute_with_samples(key):
-            model_tr, lw = _evaluate_particle(
-                key, param_map, model, guide, args, kwargs
-            )
-            draws = {
-                name: site["value"]
-                for name, site in model_tr.items()
-                if (
-                    site["type"] == "sample"
-                    and not site.get("is_observed", False)
-                    and not site.get("infer", {}).get("is_auxiliary", False)
-                )
-                or site["type"] == "deterministic"
-            }
-            return draws, lw
-
-        samples_batches: list[dict[str, jax.Array]] = []
-        lw_batches: list[jax.Array] = []
-        for batch_start in range(0, num_particles, effective_chunk_size):
-            batch_keys = rng_keys[batch_start : batch_start + effective_chunk_size]
-            batch_samples, batch_lw = jax.vmap(compute_with_samples)(batch_keys)
-            samples_batches.append(batch_samples)
-            lw_batches.append(batch_lw)
-
-        if len(samples_batches) == 1:
-            samples = samples_batches[0]
-        else:
-            site_names = samples_batches[0].keys()
-            samples = {
-                name: jnp.concatenate([b[name] for b in samples_batches], axis=0)
-                for name in site_names
-            }
-        raw_log_weights = np.concatenate(
-            [np.asarray(device_get(lw)) for lw in lw_batches]
-        )
-        return samples, raw_log_weights
-
-    def compute_lw_only(key):
-        _, lw = _evaluate_particle(key, param_map, model, guide, args, kwargs)
-        return lw
-
-    lw_batches_only: list[jax.Array] = []
-    for batch_start in range(0, num_particles, effective_chunk_size):
-        batch_keys = rng_keys[batch_start : batch_start + effective_chunk_size]
-        lw_batches_only.append(jax.vmap(compute_lw_only)(batch_keys))
-
-    raw_log_weights = np.concatenate(
-        [np.asarray(device_get(lw)) for lw in lw_batches_only]
+    batches = [
+        jax.vmap(compute_fn)(rng_keys[start : start + chunk_size])
+        for start in range(0, num_particles, chunk_size)
+    ]
+    samples, log_weights = (
+        batches[0]
+        if len(batches) == 1
+        else jax.tree.map(lambda *xs: jnp.concatenate(xs), *batches)
     )
-    return None, raw_log_weights
+    return samples, np.asarray(device_get(log_weights))
 
 
-def _psis_fit(
-    log_weights: np.ndarray,
-    *,
-    smooth: bool,
-) -> tuple[np.ndarray | None, float, str]:
-    """Fit PSIS GPD tail and optionally return normalized smoothed log weights.
+def _psis_fit(log_weights: np.ndarray) -> tuple[np.ndarray, float]:
+    """Pareto-smooth raw log weights (Vehtari et al. 2024, Algorithm 1).
 
-    Returns ``(smoothed_log_weights, khat, status)`` where ``status`` is one of
-    ``"ok"``, ``"constant"`` (all log weights equal up to float64 rounding), or
-    ``"insufficient_tail"`` (non-finite weights or fewer than 5 tail samples).
+    Returns the normalized smoothed log weights and k-hat. k-hat is ``inf`` when
+    there is no tail to fit: non-finite weights, constant weights, or fewer than
+    5 tail samples.
     """
     lw = np.asarray(log_weights, dtype=np.float64)
-    if lw.ndim != 1 or len(lw) < 2:
-        raise ValueError(
-            f"Expected 1-D array with at least 2 elements, got shape {lw.shape}."
-        )
-
-    S = len(lw)
-    if np.isnan(lw).any() or np.isposinf(lw).any() or not np.isfinite(lw.max()):
-        nan_lw = np.full(S, np.nan, dtype=np.float64) if smooth else None
-        return nan_lw, float("inf"), "insufficient_tail"
-
+    if not np.isfinite(lw.max()):
+        return np.full_like(lw, np.nan), float("inf")
+    if _is_constant_weights(log_weights):
+        return np.full_like(lw, -math.log(len(lw))), float("inf")
     lw = lw - lw.max()
+    order = np.argsort(lw)
 
     # S matches notation in Vehtari et al. (2024), Algorithm 1
+    S = len(lw)
     M = math.ceil(min(0.2 * S, 3 * math.sqrt(S)))
-    cutoff_ind = -(M + 1)
+    lw_cutoff = max(np.log(np.finfo(float).tiny), lw[order[-(M + 1)]])
+    tail = order[lw[order] > lw_cutoff]
 
-    if smooth:
-        sort_idx: np.ndarray | None = np.argsort(lw, kind="mergesort")
-        lw_sorted = lw[sort_idx]
-    else:
-        sort_idx = None
-        lw_sorted = np.sort(lw)
-
-    # Constant log weights (e.g. exact posterior guide, up to float64 rounding)
-    if float(lw_sorted[-1] - lw_sorted[0]) <= 1e-12:
-        uniform_lw = np.full(S, -math.log(S), dtype=np.float64) if smooth else None
-        return uniform_lw, float("inf"), "constant"
-
-    lw_cutoff = max(np.log(np.finfo(float).tiny), float(lw_sorted[cutoff_ind]))
-    tail_mask = lw_sorted > lw_cutoff
-    lw_tail = lw_sorted[tail_mask]
-    n_tail = len(lw_tail)
-
-    if n_tail < 5:
-        lw_norm = (lw - _logsumexp(lw)) if smooth else None
-        return lw_norm, float("inf"), "insufficient_tail"
-
-    exp_cutoff = np.exp(lw_cutoff)
-    tail = np.exp(lw_tail) - exp_cutoff
-    k, sigma = _fit_generalized_pareto(tail)
-
-    if not smooth:
-        return None, float(k), "ok"
-
-    lw_out = lw.copy()
-    if np.isfinite(k) and np.isfinite(sigma) and sigma > 0:
-        p = (np.arange(1, n_tail + 1, dtype=np.float64) - 0.5) / n_tail
-        q = _gpd_icdf(p, k, sigma)
-        with np.errstate(over="ignore"):
-            smoothed_tail = np.log(exp_cutoff + q)
-        # Truncate smoothed values at the largest raw shifted log-weight (0.0)
-        smoothed_tail = np.minimum(smoothed_tail, 0.0)
-        assert sort_idx is not None
-        lw_out[sort_idx[tail_mask]] = smoothed_tail
-
-    lw_out = lw_out - _logsumexp(lw_out)
-    return lw_out, float(k), "ok"
+    khat = float("inf")
+    if len(tail) >= 5:
+        k_fit, sigma = _fit_generalized_pareto(np.expm1(lw[tail] - lw_cutoff))
+        if np.isfinite(k_fit) and 0 < sigma < np.inf:
+            khat = k_fit
+            p = (np.arange(len(tail)) + 0.5) / len(tail)
+            smoothed = lw_cutoff + np.log1p(_gpd_icdf(p, khat, sigma))
+            # Truncate at the largest raw weight (0 after the shift)
+            lw[tail] = np.minimum(smoothed, 0.0)
+    return lw - np.logaddexp.reduce(lw), khat
 
 
 def _psis_khat(log_weights: np.ndarray) -> float:
     """Compute PSIS k-hat from an array of raw log importance weights."""
-    _, khat, status = _psis_fit(log_weights, smooth=False)
-    if status != "ok":
+    khat = _psis_fit(log_weights)[1]
+    if khat == float("inf"):
         warnings.warn(
             "Not enough tail samples for reliable PSIS diagnostic.",
             stacklevel=3,
@@ -457,17 +345,11 @@ def psis_diagnostic(
     :param kwargs: keyword arguments to model and guide.
     :return: the estimated k-hat statistic.
     :rtype: float
+    :raises ValueError: if ``num_particles < 2``, if unobserved model sample
+        sites are missing from ``guide``, or if subsampled plates are present.
     """
-    _, log_weights = _trace_importance_particles(
-        rng_key,
-        param_map,
-        model,
-        guide,
-        args,
-        kwargs,
-        num_particles=num_particles,
-        chunk_size=chunk_size,
-        return_samples=False,
+    _, log_weights = _importance_particles(
+        rng_key, param_map, model, guide, args, kwargs, num_particles, chunk_size
     )
     return _psis_khat(log_weights)
 
@@ -486,24 +368,18 @@ def psis_weights(
 
     Implements Algorithm 1 of Vehtari et al. (2024) and Section 2 of
     Yao et al. (2018): draws ``num_particles`` latent proposals from ``guide``,
-    evaluates the raw log importance weights :math:`\log p(x, z) - \log q(z)`,
+    evaluates raw log importance weights :math:`\log p(x, z) - \log q(z)`,
     fits a Generalized Pareto Distribution (GPD) to the upper tail, replaces
     tail weights with GPD order-statistic quantiles truncated at the largest
     raw weight, and returns normalized smoothed log weights paired with the
     corresponding model draws.
 
-    Returned ``samples`` include unobserved ``sample`` sites and
-    ``deterministic`` sites from the model trace, leaving out observed sites
-    and guide-only auxiliary sites (such as ``_auto_latent``). Returned
-    ``log_weights`` is a 1-D ``float64`` :class:`numpy.ndarray` rather than a
-    JAX array so ``float64`` precision is preserved when JAX defaults to
-    ``float32``.
-
     If :math:`\hat{k}` exceeds the sample-size-dependent threshold
-    :math:`\min(1 - 1 / \log_{10}(S), 0.7)` (Vehtari et al. 2024, Section
-    3.2.4), a warning is emitted. When all log weights are constant (for
-    example, when the guide matches the posterior exactly), uniform normalized
-    weights ``-log(num_particles)`` are returned without warning.
+    :math:`\min(1 - 1 / \log_{10}(S), 0.7)` (where :math:`S` is
+    ``num_particles``; Vehtari et al. 2024, Section 3.2.4), a warning is
+    emitted. When all log weights are constant (for example, when the guide
+    matches the posterior exactly), uniform normalized weights
+    ``-log(num_particles)`` are returned without warning.
 
     **Example usage**::
 
@@ -522,53 +398,34 @@ def psis_weights(
     :param jax.random.key rng_key: random number generator key.
     :param dict param_map: dictionary of current parameter values
         (e.g. ``svi_result.params``).
-    :param Callable model: NumPyro model. All unobserved latent sites in
-        ``model`` must also appear in ``guide``, and subsampled plates are not
-        supported.
+    :param Callable model: NumPyro model.
     :param Callable guide: NumPyro guide.
     :param args: positional arguments to model and guide.
     :param int num_particles: number of importance-weighted particles to draw.
     :param int chunk_size: maximum particles to evaluate at once (for memory
         control). If None, all particles are evaluated together.
     :param kwargs: keyword arguments to model and guide.
-    :return: a :data:`PSISResult` namedtuple ``(samples, log_weights, khat)``.
+    :return: a :data:`PSISResult` namedtuple.
     :rtype: PSISResult
+    :raises ValueError: if ``num_particles < 2``, if unobserved model sample
+        sites are missing from ``guide``, or if subsampled plates are present.
     """
-    samples, raw_log_weights = _trace_importance_particles(
-        rng_key,
-        param_map,
-        model,
-        guide,
-        args,
-        kwargs,
-        num_particles=num_particles,
-        chunk_size=chunk_size,
-        return_samples=True,
+    samples, raw_log_weights = _importance_particles(
+        rng_key, param_map, model, guide, args, kwargs, num_particles, chunk_size
     )
-    assert samples is not None
-
-    smoothed_log_weights, khat, status = _psis_fit(raw_log_weights, smooth=True)
-    assert smoothed_log_weights is not None
-
-    if status == "insufficient_tail":
-        warnings.warn(
-            "Not enough tail samples for reliable PSIS weights.",
-            UserWarning,
-            stacklevel=2,
-        )
-    elif status == "ok":
-        khat_threshold = min(1.0 - 1.0 / math.log10(num_particles), 0.7)
-        if not np.isfinite(khat) or khat >= khat_threshold:
+    log_weights, khat = _psis_fit(raw_log_weights)
+    if khat == float("inf"):
+        # Constant weights (e.g. an exact guide) have no tail and need no warning.
+        if not _is_constant_weights(raw_log_weights):
             warnings.warn(
-                f"Pareto k-hat ({khat:.2f}) exceeds threshold "
-                f"({khat_threshold:.2f}); PSIS importance weights may be "
-                "unreliable.",
-                UserWarning,
+                "Not enough tail samples for reliable PSIS weights.", stacklevel=2
+            )
+    else:
+        khat_threshold = min(1.0 - 1.0 / math.log10(num_particles), 0.7)
+        if not khat < khat_threshold:
+            warnings.warn(
+                f"Pareto k-hat ({khat:.2f}) exceeds threshold ({khat_threshold:.2f}); "
+                "PSIS importance weights may be unreliable.",
                 stacklevel=2,
             )
-
-    return PSISResult(
-        samples=samples,
-        log_weights=smoothed_log_weights,
-        khat=khat,
-    )
+    return PSISResult(samples, log_weights, khat)
