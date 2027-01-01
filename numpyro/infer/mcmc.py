@@ -285,6 +285,7 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
     # Plain NumPy arrays are shared copies from `_copy_array`: same content, same `id`.
+    # The exception is arrays inside custom objects, which are the caller's own.
     # Other NumPy arrays are returned as is: unhashable, hence not cached.
     if isinstance(x, jnp.ndarray) or _is_plain_array(x):
         return id(x)
@@ -301,14 +302,15 @@ _array_copies = weakref.WeakValueDictionary()
 
 
 def _copy_array(x):
-    if not isinstance(x, np.ndarray):
-        return x
+    # Other arrays are not copied: a copy per run could not be shared, and is never freed.
     if not _is_plain_array(x):
-        return deepcopy(x)
+        return x
     key = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
     copy = _array_copies.get(key)
     if copy is None:
         copy = _array_copies[key] = x.copy()
+        # shared by every run with this content, so nobody may write to it
+        copy.flags.writeable = False
     return copy
 
 
@@ -793,7 +795,10 @@ class MCMC(object):
         )
         # The caller may edit its arrays while JAX is still computing, or before a later run.
         # Not `jax.tree.map`: it sorts dict keys and drops attributes that are not in the pytree.
-        leaves = jax.tree.leaves((args, kwargs))
+        # Only builtin containers are rebuilt: `deepcopy` must not reach into other objects.
+        leaves = jax.tree.leaves(
+            (args, kwargs), is_leaf=lambda x: not isinstance(x, (tuple, list, dict))
+        )
         args, kwargs = deepcopy((args, kwargs), {id(x): _copy_array(x) for x in leaves})
         self._args = args
         self._kwargs = kwargs
