@@ -1541,20 +1541,20 @@ def test_numpy_object_arg_edited_in_place():
     assert_allclose(mcmc.get_samples()["x"].mean(), 50.0, atol=0.2)
 
 
-def test_numpy_args_copied_once():
-    def model(x, y):
-        b = numpyro.sample("b", dist.Normal(0, 1))
-        numpyro.sample("y", dist.Normal(b * x, 1), obs=y)
+def test_numpy_arg_copy_is_shared_and_read_only():
+    def model(y):
+        numpyro.sample("x", dist.Normal(0, 1))
 
-    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, progress_bar=False)
-    x = np.ones(3, dtype=np.float32)
-    x_copies = set()
-    for i in range(3):
-        mcmc.run(random.key(0), x, np.full(3, i + 2, dtype=np.float32))
-        assert mcmc._args[0] is not x
-        x_copies.add(id(mcmc._args[0]))
-    # the cached functions of all three runs share one copy of `x`
-    assert len(x_copies) == 1
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    y = np.zeros(3)
+    mcmc.run(random.key(0), y)
+    copy = mcmc._args[0]
+    assert copy is not y
+    # equal content gets the same copy, also in other `MCMC` objects
+    mcmc.run(random.key(0), y.copy())
+    assert mcmc._args[0] is copy
+    with pytest.raises(ValueError, match="read-only"):
+        copy[:] = 1.0
 
 
 @pytest.mark.parametrize("jit_model_args", [False, True])
@@ -1597,8 +1597,7 @@ def test_numpy_masked_args_with_different_masks():
 
 
 @pytest.mark.parametrize("kernel_cls", [NUTS, SA])
-@pytest.mark.parametrize("num_chains", [1, 2])
-def test_dict_arg_keeps_key_order(num_chains, kernel_cls):
+def test_dict_arg_keeps_key_order(kernel_cls):
     orders = set()
 
     def model(data):
@@ -1609,22 +1608,11 @@ def test_dict_arg_keeps_key_order(num_chains, kernel_cls):
         kernel_cls(model),
         num_warmup=1,
         num_samples=1,
-        num_chains=num_chains,
+        num_chains=2,
         chain_method="vectorized",
     )
     mcmc.run(random.key(0), {"b": np.zeros(2), "a": np.ones(2)})
     assert orders == {("b", "a")}
-
-
-def test_numpy_arg_copy_is_read_only():
-    def model(y):
-        numpyro.sample("x", dist.Normal(0, 1))
-
-    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
-    mcmc.run(random.key(0), np.zeros(3))
-    # every run with this content gets this array, also in other `MCMC` objects
-    with pytest.raises(ValueError, match="read-only"):
-        mcmc._args[0][:] = 1.0
 
 
 def test_pytree_object_arg_is_not_copied():

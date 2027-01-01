@@ -287,9 +287,14 @@ def _hashable(x):
     # Plain NumPy arrays are the shared copies made in `MCMC.run`: same content, same `id`.
     # The exception is arrays inside custom objects, which are the caller's own.
     # Other NumPy arrays are returned as is: unhashable, hence not cached.
-    if isinstance(x, jnp.ndarray) or (type(x) is np.ndarray and not x.dtype.hasobject):
+    if isinstance(x, jnp.ndarray) or _is_plain_array(x):
         return id(x)
     return x
+
+
+def _is_plain_array(x):
+    # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask).
+    return type(x) is np.ndarray and not x.dtype.hasobject
 
 
 # Private copies of NumPy arguments, freed with the last function that uses them.
@@ -776,16 +781,14 @@ class MCMC(object):
             lambda x: lax.convert_element_type(x, jnp.result_type(x)), init_params
         )
         # The caller may edit its arrays while JAX is still computing, or before a later run.
-        # Not `jax.tree.map`: it sorts dict keys and drops attributes that are not in the pytree.
-        # Only builtin containers are rebuilt: `deepcopy` must not reach into other objects.
+        # `deepcopy` rebuilds only the builtin containers; `jax.tree.map` would sort dict keys.
         leaves = jax.tree.leaves(
             (args, kwargs), is_leaf=lambda x: not isinstance(x, (tuple, list, dict))
         )
         memo = {id(x): x for x in leaves}
         for x in leaves:
-            # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask). These
-            # are not copied: a copy per run could not be shared, and is never freed.
-            if type(x) is np.ndarray and not x.dtype.hasobject:
+            # Other arrays are not copied: a copy per run could not be shared, and is never freed.
+            if _is_plain_array(x):
                 content = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
                 copy = _array_copies.get(content)
                 if copy is None:
