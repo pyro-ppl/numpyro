@@ -922,9 +922,6 @@ class HMC(MCMCKernel):
             # nonlocal variables: momentum_generator, wa_update, trajectory_len, max_treedepth,
             # wa_steps because those variables do not depend on traced args: init_params, rng_key.
             init_state = vmap(hmc_init_fn)(init_params, rng_key)
-            assert self._sample_fn is not None
-            sample_fn = vmap(self._sample_fn, in_axes=(0, None, None))
-            self._sample_fn = sample_fn
         return init_state
 
     def postprocess_fn(self, model_args, model_kwargs):
@@ -942,8 +939,12 @@ class HMC(MCMCKernel):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running HMC.
         """
-        assert self._sample_fn is not None, "`init` must be called before `sample`."
-        return self._sample_fn(state, model_args, model_kwargs)
+        sample_fn = self._sample_fn
+        assert sample_fn is not None, "`init` must be called before `sample`."
+        if is_prng_key(state.rng_key):
+            return sample_fn(state, model_args, model_kwargs)
+        # closed over, not passed through `vmap`, which sorts dict keys
+        return vmap(lambda s: sample_fn(s, model_args, model_kwargs))(state)
 
     def __getstate__(self):
         state = self.__dict__.copy()

@@ -1501,3 +1501,136 @@ def test_barker_chains_start_at_init_params():
     mcmc.run(random.key(1), init_params=init_params)
     samples = mcmc.get_samples(group_by_chain=True)["x"]
     assert_allclose(samples[:, 0], x, rtol=1e-2)
+
+
+@pytest.mark.parametrize("progress_bar, num_chains", [(False, 1), (True, 2)])
+def test_numpy_arg_edited_in_place(progress_bar, num_chains):
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=100,
+        num_samples=100,
+        num_chains=num_chains,
+        chain_method="vectorized",
+    )
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
+
+    def posterior_mean(y):
+        mcmc.run(random.key(0), y)
+        return mcmc.get_samples()["x"].mean()
+
+    y = np.zeros(50, dtype=np.float32)
+    assert_allclose(posterior_mean(y), 0.0, atol=0.2)
+    y[:] = 50.0
+    assert_allclose(posterior_mean(y), 50.0, atol=0.2)
+    # Same content as the first run, whose array has been edited since.
+    assert_allclose(posterior_mean(np.zeros_like(y)), 0.0, atol=0.2)
+
+
+def test_numpy_object_arg_edited_in_place():
+    def model(groups):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        for i, y in enumerate(groups):
+            numpyro.sample(f"y{i}", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=100, num_samples=100)
+    mcmc.progress_bar = True  # the constructor disables it on CI
+
+    groups = np.empty(2, dtype=object)
+    groups[:] = [np.zeros(20, dtype=np.float32), np.zeros(30, dtype=np.float32)]
+    mcmc.run(random.key(0), groups)
+    assert mcmc._args[0] is groups  # a copy per run could not be shared or freed
+    for y in groups:
+        y[:] = 50.0
+    mcmc.run(random.key(0), groups)
+    assert_allclose(mcmc.get_samples()["x"].mean(), 50.0, atol=0.2)
+
+
+def test_numpy_arg_copy_is_shared_and_read_only():
+    def model(y):
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    y = np.zeros(3)
+    mcmc.run(random.key(0), y)
+    copy = mcmc._args[0]
+    assert copy is not y
+    # equal content gets the same copy, also in other `MCMC` objects
+    mcmc.run(random.key(0), y.copy())
+    assert mcmc._args[0] is copy
+    with pytest.raises(ValueError, match="read-only"):
+        copy[:] = 1.0
+
+
+@pytest.mark.parametrize("jit_model_args", [False, True])
+def test_numpy_arg_edited_right_after_run(jit_model_args):
+    def model(data):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=data["y"])
+
+    # 64-byte aligned, so that JAX can share the memory on CPU instead of copying it
+    buf = np.zeros(400_064, dtype=np.uint8)
+    start = -buf.ctypes.data % 64
+    y = buf[start : start + 400_000].view(np.float32)
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=300,
+        num_samples=300,
+        progress_bar=False,
+        jit_model_args=jit_model_args,
+    )
+    # a dict is unhashable, so these functions are not cached
+    mcmc.run(random.key(0), {"y": y})
+    y[:] = 50.0  # `run` may return before the computation is finished
+    assert_allclose(mcmc.get_samples()["x"].mean(), 0.0, atol=0.2)
+
+
+def test_numpy_masked_args_with_different_masks():
+    def model(y):
+        p = numpyro.sample("p", dist.Beta(1, 1))
+        observed = ~np.ma.getmaskarray(y)
+        obs = np.ma.getdata(y).astype(int)
+        numpyro.sample("y", dist.Bernoulli(p).expand([100]).mask(observed), obs=obs)
+
+    values = np.array([True] * 50 + [False] * 50)
+    mcmc = MCMC(NUTS(model), num_warmup=500, num_samples=1000, progress_bar=False)
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=np.zeros(100, bool)))
+    # `tobytes` fills the masked entries with `True`, the same bytes as in the first run
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=values))
+    # 50 failures observed: the posterior is Beta(1, 51)
+    assert_allclose(mcmc.get_samples()["p"].mean(), 1 / 52, atol=0.02)
+
+
+@pytest.mark.parametrize("kernel_cls", [NUTS, SA])
+def test_dict_arg_keeps_key_order(kernel_cls):
+    orders = set()
+
+    def model(data):
+        orders.add(tuple(data))
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(
+        kernel_cls(model),
+        num_warmup=1,
+        num_samples=1,
+        num_chains=2,
+        chain_method="vectorized",
+    )
+    mcmc.run(random.key(0), {"b": np.zeros(2), "a": np.ones(2)})
+    assert orders == {("b", "a")}
+
+
+def test_pytree_object_arg_is_not_copied():
+    priors = []
+
+    def model(prior):
+        priors.append(prior)
+        numpyro.sample("x", prior)
+
+    prior = dist.Normal(0.0, 1.0)
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    mcmc.run(random.key(0), prior)
+    assert priors[0] is prior

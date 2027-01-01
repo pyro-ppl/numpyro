@@ -365,6 +365,27 @@ def test_vectorized_chains_multiple_runs(use_model):
         assert (x["x"] if use_model else x).shape == (2, 10, 3)
 
 
+def test_vectorized_chains_keep_dict_arg_key_order():
+    from numpyro.contrib.tfp.mcmc import RandomWalkMetropolis
+
+    orders = set()
+
+    def model(data):
+        orders.add(tuple(data))
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(
+        RandomWalkMetropolis(model),
+        num_warmup=1,
+        num_samples=1,
+        num_chains=2,
+        chain_method="vectorized",
+        progress_bar=False,
+    )
+    mcmc.run(random.key(0), {"b": np.zeros(2), "a": np.ones(2)})
+    assert orders == {("b", "a")}
+
+
 @pytest.mark.parametrize("num_chains", [1, 2])
 @pytest.mark.parametrize("jit_model_args", [False, True])
 def test_rerun_with_new_data(num_chains, jit_model_args):

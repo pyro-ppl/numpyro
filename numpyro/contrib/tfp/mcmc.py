@@ -210,9 +210,9 @@ class TFPKernel(MCMCKernel, metaclass=_TFPKernelMeta):
         """
         if is_prng_key(state.rng_key):
             return self._sample_fn(state, model_args, model_kwargs)
-        return vmap(self._sample_fn, in_axes=(0, None, None))(
-            state, model_args, model_kwargs
-        )
+        # closed over, not passed through `vmap`, which sorts dict keys
+        sample_fn = self._sample_fn
+        return vmap(lambda s: sample_fn(s, model_args, model_kwargs))(state)
 
 
 __all__ = ["TFPKernel"]
