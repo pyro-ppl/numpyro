@@ -153,8 +153,8 @@ def _compute_log_weights(
 
 def _psis_khat(log_weights: np.ndarray) -> float:
     """Compute PSIS k-hat from an array of raw log importance weights."""
-    log_weights = log_weights.copy()
-    log_weights -= log_weights.max()
+    log_weights = np.asarray(log_weights, dtype=np.float64)
+    log_weights = log_weights - log_weights.max()
     log_weights = np.sort(log_weights)
 
     # S matches notation in Vehtari et al. (2024), Algorithm 1

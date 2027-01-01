@@ -11,7 +11,8 @@ import jax.numpy as jnp
 
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import SVI, Trace_ELBO
+from numpyro.infer import SVI, Trace_ELBO, init_to_value
+from numpyro.infer.autoguide import AutoNormal
 from numpyro.infer.importance import (
     _fit_generalized_pareto,
     _psis_khat,
@@ -191,6 +192,49 @@ def test_psis_diagnostic_rejects_num_particles_below_2(num_particles):
         psis_diagnostic(
             random.key(0), {}, normal_model, guide, 1, num_particles=num_particles
         )
+
+
+def test_psis_khat_float32_extreme_tail_matches_float64():
+    """float32 log-weights spanning > 104 nats should not underflow to a false good k-hat."""
+    rng = np.random.default_rng(42)
+    z = rng.normal(0.0, 1.0, size=(2000, 2))
+    mu2 = np.array([2.2, 2.2])
+    log_p = np.logaddexp(
+        -0.5 * np.sum(z**2, axis=1),
+        160.0 - 0.5 * np.sum((z - mu2) ** 2 / 0.12**2, axis=1),
+    )
+    log_q = -0.5 * np.sum(z**2, axis=1)
+    lw_f64 = log_p - log_q
+    lw_f32 = lw_f64.astype(np.float32)
+
+    k_f64 = _psis_khat(lw_f64)
+    k_f32 = _psis_khat(lw_f32)
+    assert k_f64 >= 0.7
+    assert_allclose(k_f32, k_f64, rtol=1e-4)
+
+
+def test_psis_diagnostic_miscentered_svi_float32():
+    """Miscentered SVI guide should report unreliable k-hat in float32."""
+
+    def target_model():
+        numpyro.sample("z", dist.Normal(100.0, 1.0))
+
+    guide = AutoNormal(
+        target_model,
+        init_loc_fn=init_to_value(values={"z": jnp.array(0.0)}),
+        init_scale=1.0,
+    )
+    svi = SVI(target_model, guide, numpyro.optim.Adam(0.01), Trace_ELBO())
+    svi_result = svi.run(random.key(0), 10, progress_bar=False)
+
+    khat = psis_diagnostic(
+        random.key(1),
+        svi_result.params,
+        target_model,
+        guide,
+        num_particles=5_000,
+    )
+    assert khat >= 0.7
 
 
 # --- Degenerate tail tests ---
