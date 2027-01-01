@@ -3,6 +3,8 @@
 
 import functools
 from functools import partial
+import gc
+import weakref
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -24,6 +26,7 @@ from numpyro.util import (
     fori_collect,
     format_shapes,
     not_jax_tracer,
+    parallel_map,
     soft_vmap,
 )
 
@@ -545,3 +548,26 @@ def test_lazy_property_pytree_does_not_leak_tracer():
     with jax.check_tracer_leaks():
         jax.jit(lambda x: d.pair[1] + x)(1.0)
     assert d.pair[1] == 1.0
+
+
+def test_parallel_map():
+    n = jax.local_device_count()
+    xs = {"x": np.arange(2.0 * n).reshape(n, 2), "none": None}
+
+    def make_fn(y):
+        return lambda xs: (xs["x"] + y.sum(), xs["x"][0], 1.0, xs["none"])
+
+    y = np.ones(3)
+    ref = weakref.ref(y)
+    out = parallel_map(make_fn(y), xs)
+    assert_allclose(out[0], xs["x"] + 3)
+    assert_allclose(out[1], xs["x"][:, 0])
+    assert_allclose(out[2], np.ones(n))
+    assert out[3] is None
+
+    del y
+    gc.collect()
+    assert ref() is None
+
+    with pytest.raises(AssertionError):
+        parallel_map(lambda x: x, np.zeros(n + 1))

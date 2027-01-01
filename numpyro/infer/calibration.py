@@ -20,12 +20,13 @@ import warnings
 import numpy as np
 
 import jax
-from jax import pmap, random, vmap
+from jax import random, vmap
 import jax.numpy as jnp
 
 from numpyro.handlers import condition, seed, trace
 from numpyro.infer.svi import SVI
 from numpyro.infer.util import Predictive
+from numpyro.util import parallel_map
 
 __all__ = ["vsbc_diagnostic"]
 
@@ -290,7 +291,7 @@ def vsbc_diagnostic(
       one simulation at a time. Memory-efficient; best for CPU.
     - ``"vectorized"``: :func:`jax.vmap` — all simulations batched on one
       device. Higher throughput on GPU but requires M× memory.
-    - ``"parallel"``: :func:`jax.pmap` — one simulation per device.
+    - ``"parallel"``: :func:`jax.shard_map` — one simulation per device.
       Requires ``num_simulations`` devices; falls back to ``"sequential"``
       if insufficient devices are available.
 
@@ -502,7 +503,7 @@ def vsbc_diagnostic(
     if chain_method == "sequential":
         rank_results = jax.lax.map(_single_simulation, map_args)
     elif chain_method == "parallel":
-        rank_results = pmap(_single_simulation)(map_args)
+        rank_results = parallel_map(_single_simulation, map_args)
     elif callable(chain_method):
         rank_results = chain_method(_single_simulation)(map_args)
     else:

@@ -22,6 +22,7 @@ from jax import jit, lax, vmap
 from jax.core import Tracer
 from jax.experimental import io_callback
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 _DISABLE_CONTROL_FLOW_PRIM = False
 _CHAIN_RE = re.compile(r"\d+$")  # e.g. get '3' from 'TFRT_CPU_3'
@@ -505,6 +506,32 @@ def fori_collect(
         last_val, collection, _, _ = vals
 
     return (collection, last_val) if return_last_val else collection
+
+
+def parallel_map(fn: Callable, xs: Any) -> Any:
+    """
+    Apply `fn` to each slice of `xs` along the leading axis, one slice per local device.
+    Unlike :func:`jax.pmap`, this does not keep `fn` and the data it closes over alive.
+
+    :param callable fn: The function to map over.
+    :param xs: JAX pytree of arrays with the same leading dimension, which must not be
+        larger than the number of local devices.
+    :returns: output of `fn`, stacked along the leading axis.
+    """
+    size = jnp.shape(jax.tree.leaves(xs)[0])[0]
+    assert size <= jax.local_device_count()
+    mesh = Mesh(np.array(jax.local_devices()[:size]), ("i",))
+    spec = PartitionSpec("i")
+
+    def body(xs):
+        ys = fn(jax.tree.map(lambda x: x[0], xs))
+        return jax.tree.map(lambda y: jnp.expand_dims(y, 0), ys)
+
+    # As in `pmap`, `fn` need not annotate which values vary across devices.
+    mapped = jax.shard_map(
+        body, mesh=mesh, in_specs=spec, out_specs=spec, check_vma=False
+    )
+    return jit(mapped)(jax.device_put(xs, NamedSharding(mesh, spec)))
 
 
 def soft_vmap(

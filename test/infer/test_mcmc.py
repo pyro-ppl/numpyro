@@ -1681,3 +1681,21 @@ def test_recently_used_args_stay_cached():
     mcmc.run(random.key(0), ys[8])  # evicts `ys[1]`
     assert first in mcmc._cache
     assert len(mcmc._cache) == 8
+
+
+@pytest.mark.parametrize("progress_bar", [False, True])
+def test_parallel_chain_args_are_freed(progress_bar):
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, num_chains=2)
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
+    mcmc.run(random.key(0), np.zeros(2, dtype=np.float32))
+    ref = weakref.ref(mcmc._args[0])
+    del mcmc
+    gc.collect()
+    assert ref() is None
