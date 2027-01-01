@@ -284,34 +284,16 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 # Note: Is there a better hash key that we can use?
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
-    # Plain NumPy arrays are shared copies from `_copy_array`: same content, same `id`.
+    # Plain NumPy arrays are the shared copies made in `MCMC.run`: same content, same `id`.
     # The exception is arrays inside custom objects, which are the caller's own.
     # Other NumPy arrays are returned as is: unhashable, hence not cached.
-    if isinstance(x, jnp.ndarray) or _is_plain_array(x):
+    if isinstance(x, jnp.ndarray) or (type(x) is np.ndarray and not x.dtype.hasobject):
         return id(x)
     return x
 
 
-def _is_plain_array(x):
-    # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask).
-    return type(x) is np.ndarray and not x.dtype.hasobject
-
-
 # Private copies of NumPy arguments, freed with the last function that uses them.
 _array_copies = weakref.WeakValueDictionary()
-
-
-def _copy_array(x):
-    # Other arrays are not copied: a copy per run could not be shared, and is never freed.
-    if not _is_plain_array(x):
-        return x
-    key = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
-    copy = _array_copies.get(key)
-    if copy is None:
-        copy = _array_copies[key] = x.copy()
-        # shared by every run with this content, so nobody may write to it
-        copy.flags.writeable = False
-    return copy
 
 
 class MCMC(object):
@@ -799,7 +781,19 @@ class MCMC(object):
         leaves = jax.tree.leaves(
             (args, kwargs), is_leaf=lambda x: not isinstance(x, (tuple, list, dict))
         )
-        args, kwargs = deepcopy((args, kwargs), {id(x): _copy_array(x) for x in leaves})
+        memo = {id(x): x for x in leaves}
+        for x in leaves:
+            # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask). These
+            # are not copied: a copy per run could not be shared, and is never freed.
+            if type(x) is np.ndarray and not x.dtype.hasobject:
+                content = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
+                copy = _array_copies.get(content)
+                if copy is None:
+                    copy = _array_copies[content] = x.copy()
+                    # shared by every run with this content, so nobody may write to it
+                    copy.flags.writeable = False
+                memo[id(x)] = copy
+        args, kwargs = deepcopy((args, kwargs), memo)
         self._args = args
         self._kwargs = kwargs
         init_state = self._get_cached_init_state(rng_key, args, kwargs)
