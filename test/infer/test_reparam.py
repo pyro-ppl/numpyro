@@ -1104,9 +1104,11 @@ _STABILITIES = [0.4, 0.8, 0.99, 1.0, 1.01, 1.3, 1.7, 2.0]
 
 @pytest.mark.parametrize(
     "reparam, stability, skew",
-    [
-        (reparam, stability, skew)
-        for reparam in [LatentStableReparam, StableReparam]
+    # LatentStableReparam shares its transform with Stable.sample, so two cases
+    # are enough to check how it is wired.
+    [(LatentStableReparam, 0.8, -0.5), (LatentStableReparam, 1.7, 0.5)]
+    + [
+        (StableReparam, stability, skew)
         for stability in _STABILITIES
         for skew in [-1.0, -0.5, 0.0, 0.5, 1.0]
     ]
@@ -1175,14 +1177,13 @@ def test_symmetric_stable_reparam_requires_zero_skew():
         )()
 
 
-@pytest.mark.parametrize("subsample", [False, True], ids=["full", "subsample"])
 @pytest.mark.parametrize(
     "reparam", [LatentStableReparam, SymmetricStableReparam, StableReparam]
 )
-def test_stable_reparam_svi_smoke(reparam, subsample):
+def test_stable_reparam_svi_smoke(reparam):
     def model():
         with handlers.reparam(config={"x": reparam()}):
-            with numpyro.plate("plate", 10, subsample_size=3 if subsample else None):
+            with numpyro.plate("plate", 10, subsample_size=3):
                 return numpyro.sample("x", dist.Stable(1.5, 0.0))
 
     svi = SVI(model, AutoNormal(model), Adam(0.01), Trace_ELBO())

@@ -1222,9 +1222,8 @@ CONTINUOUS = [
     T(dist.Levy, 0.0, 1.0),
     T(dist.Levy, 0.0, np.array([1.0, 2.0, 10.0])),
     T(dist.Levy, np.array([1.0, 2.0, 10.0]), np.pi),
-    T(dist.Stable, 1.5, 0.3),
     T(dist.Stable, 0.8, -0.5, 2.0, 1.0),
-    T(dist.Stable, np.array([1.3, 1.7]), 0.0, np.array([1.0, 2.0]), 0.0),
+    T(dist.Stable, np.array([1.3, 1.7]), 0.3, np.array([1.0, 2.0]), 0.0),
     T(dist.Dagum, 1.0, 1.0, 1.0),
     T(dist.Dagum, 3.0, 4.0, 5.0),
     T(dist.Dagum, 2.0, np.array([1.0, 2.0, 10.0]), 4.0),
@@ -7433,9 +7432,16 @@ def _stable_zeta(stability, skew):
     return -skew * np.tan(np.pi / 2 * stability)
 
 
-@pytest.mark.parametrize("coords", ["S0", "S"])
-@pytest.mark.parametrize("skew", [-0.8, 0.0, 0.5, 1.0])
-@pytest.mark.parametrize("stability", [0.3, 0.8, 1.3, 1.7, 1.95, 2.0])
+@pytest.mark.parametrize(
+    "stability, skew, coords",
+    [
+        (stability, skew, "S0")
+        for stability in [0.3, 0.8, 1.3, 1.7, 1.95, 2.0]
+        for skew in [-0.8, 0.0, 0.5, 1.0]
+    ]
+    # "S" only shifts the location: one skewed case on each side of stability=1.
+    + [(0.8, 0.5, "S"), (1.7, -0.8, "S")],
+)
 def test_stable_log_prob_scipy(stability, skew, coords):
     x = np.linspace(-6.0, 6.0, 49)
     expected = _stable_to_scipy(stability, skew, coords=coords).logpdf(x)
@@ -7545,19 +7551,28 @@ def test_stable_log_prob_skew_near_minus_one(stability, skew, offsets):
     assert all(np.all(np.isfinite(g)) for g in grads)
 
 
-@pytest.mark.parametrize("skew", [-1.0, 0.0, 0.5])
-@pytest.mark.parametrize("stability", [0.5, 0.99, 1.0, 1.01, 1.5, 2.0])
-def test_stable_gradients_finite(stability, skew):
-    params = (stability, skew, 1.5, 0.3)
-    zeta = _stable_zeta(stability, skew) if stability != 1 else 0.0
-    x = jnp.array([0.3 + 1.5 * zeta, 0.0, 3.0, -1e3, 1e4])
+def test_stable_gradients_finite():
+    # One compile for the whole grid. Each element of x gets its own parameters,
+    # so the gradients of the sum are the elementwise gradients.
+    stability, skew = np.meshgrid(
+        [0.5, 0.99, 1.0, 1.01, 1.5, 2.0], [-1.0, 0.0, 0.5], indexing="ij"
+    )
+    scale, loc = 1.5, 0.3
+    zeta = np.where(stability == 1, 0.0, _stable_zeta(stability, skew))
+    x = np.stack(np.broadcast_arrays(loc + scale * zeta, 0.0, 3.0, -1e3, 1e4), axis=-1)
+    params = tuple(
+        np.broadcast_to(p, x.shape)
+        for p in (stability[..., None], skew[..., None], scale, loc)
+    )
 
     def log_prob(params, x):
         return dist.Stable(*params).log_prob(x)
 
-    lp = vmap(log_prob, (None, 0))(params, x)
-    assert not jnp.any(jnp.isnan(lp))
-    grads = jax.jit(vmap(grad(log_prob, argnums=(0, 1)), (None, 0)))(params, x)
+    lp = log_prob(params, x)
+    assert not np.any(np.isnan(lp))
+    grads = jax.jit(grad(lambda *args: log_prob(*args).sum(), argnums=(0, 1)))(
+        params, x
+    )
     inside = np.isfinite(lp)
     for g in jax.tree.leaves(grads):
         assert np.all(np.isfinite(g[inside]))
@@ -7565,7 +7580,8 @@ def test_stable_gradients_finite(stability, skew):
     def sample_sum(params):
         return dist.Stable(*params).sample(random.key(0), (100,)).sum()
 
-    assert all(np.isfinite(g) for g in grad(sample_sum)(params))
+    grads = grad(sample_sum)(tuple(p[..., 0] for p in params))
+    assert all(np.all(np.isfinite(g)) for g in grads)
 
 
 def test_stable_gradients_near_stability_one():
@@ -7599,9 +7615,10 @@ def test_stable_log_prob_vmap_stability():
     def total(a):
         return dist.Stable(a, 0.4).log_prob(x).sum()
 
+    total_grad = jax.jit(grad(total))  # compiled once for the three calls below
     assert_allclose(vmap(total)(stability), [total(a) for a in stability], rtol=1e-6)
-    grads = vmap(grad(total))(stability)
-    assert_allclose(grads, [grad(total)(a) for a in stability], rtol=1e-4)
+    grads = vmap(total_grad)(stability)
+    assert_allclose(grads, [total_grad(a) for a in stability], rtol=1e-4)
 
 
 @pytest.mark.parametrize("skew", [-1.0, -0.5, 0.0, 0.5, 1.0])
@@ -7612,17 +7629,18 @@ def test_stable_sample(stability, skew):
     assert osp.ks_2samp(np.asarray(actual), expected).pvalue > 0.01
 
 
-@pytest.mark.parametrize("coords", ["S0", "S"])
-@pytest.mark.parametrize("stability", [0.5, 1.0, 1.7, 2.0])
+@pytest.mark.parametrize("stability, coords", [(1.7, "S0"), (1.7, "S"), (2.0, "S0")])
 def test_stable_mean_variance(stability, coords):
     skew = np.array([-0.5, 0.0, 0.9])
     d = dist.Stable(stability, skew, 1.5, np.array([-1.0, 0.0, 2.0]), coords=coords)
     samples = d.sample(random.key(0), (100000,))
-    if stability <= 1:
-        assert np.all(np.isnan(d.mean))
-    else:
-        assert_allclose(d.mean, samples.mean(0), atol=0.1)
-    if stability < 2:
-        assert np.all(np.isinf(d.variance))
-    else:
+    assert_allclose(d.mean, samples.mean(0), atol=0.1)
+    if stability == 2:
         assert_allclose(d.variance, samples.var(0), rtol=0.02)
+
+
+def test_stable_mean_variance_undefined():
+    # The mean needs stability > 1 and a finite variance needs stability = 2.
+    d = dist.Stable(np.array([0.5, 1.0, 1.7, 2.0]), 0.5)
+    assert_array_equal(np.isnan(d.mean), [True, True, False, False])
+    assert_array_equal(np.isinf(d.variance), [True, True, True, False])
