@@ -1,6 +1,7 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+import functools
 from functools import partial
 
 import numpy as np
@@ -161,6 +162,19 @@ def test_fori_collect_no_recompilation(fori_collect_traces):
 
     assert_allclose(result1, np.arange(1, 11).reshape(-1, 1))
     assert_allclose(result2, np.arange(6, 16).reshape(-1, 1))
+
+
+def test_fori_collect_wrapped_body_does_not_share_cache():
+    def f(x):
+        return x + 1
+
+    assert_allclose(fori_collect(0, 2, f, jnp.array(0.0), progbar=False), [1, 2])
+
+    @functools.wraps(f)  # copies `f.__dict__`
+    def g(x):
+        return f(x) * 10
+
+    assert_allclose(fori_collect(0, 2, g, jnp.array(0.0), progbar=False), [10, 110])
 
 
 def test_fori_collect_repeated_mcmc_no_recompilation(fori_collect_traces):

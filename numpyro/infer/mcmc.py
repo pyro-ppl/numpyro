@@ -258,7 +258,7 @@ def _sample_fn_nojit_args(state, sampler, args, kwargs):
 
 
 def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
-    @cached_by(_collect_and_postprocess, postprocess_fn, collect_fields, remove_sites)
+    @cached_by(postprocess_fn, collect_fields, remove_sites)
     def collect_and_postprocess(x):
         if collect_fields:
             fields = nested_attrgetter(*collect_fields)(x[0])
@@ -542,6 +542,12 @@ class MCMC(object):
             fns = sample_fn, postprocess_fn
             if key is not None and not _is_under_jax_transform():
                 self._cache[key] = fns
+                if len(self._cache) > 8:  # each entry holds the arguments of its run
+                    del self._cache[next(iter(self._cache))]
+                    # its keys are ids, which can be reused once an argument is freed
+                    self._init_state_cache.clear()
+        else:
+            self._cache[key] = self._cache.pop(key)  # most recently used goes last
         return fns
 
     def _get_cached_init_state(self, rng_key, args, kwargs):

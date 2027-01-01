@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from functools import partial
+import gc
 import os
 import sys
+import weakref
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -968,8 +970,7 @@ def test_model_with_multiple_exec_paths(jit_args):
 
 def test_mcmc_inside_jit_no_tracer_leak():
     """Regression test for https://github.com/pyro-ppl/numpyro/issues/2000"""
-    from numpyro.infer.mcmc import _collect_and_postprocess
-    from numpyro.util import fori_collect
+    mcmcs, cached_by_owners = [], []
 
     def model(data):
         concentration = jnp.array([1.0, 1.0, 1.0])
@@ -989,21 +990,28 @@ def test_mcmc_inside_jit_no_tracer_leak():
             chain_method="sequential",
             progress_bar=False,
         )
+        get_cached_fns = mcmc._get_cached_fns
+
+        def spy():
+            fns = get_cached_fns()
+            cached_by_owners.extend(fns)
+            return fns
+
+        mcmc._get_cached_fns = spy
         mcmc.run(rng_key, data)
+        mcmcs.append(mcmc)
         return mcmc.get_samples()
 
     data = dist.Categorical(jnp.array([0.1, 0.6, 0.3])).sample(random.key(1), (100,))
     samples = get_samples(random.key(2), data)
     assert "p_latent" in samples
 
-    # Verify no traced values leaked into module-level caches
-    for cached_fn in [_collect_and_postprocess, fori_collect]:
-        cache = getattr(cached_fn, "_cache", {})
-        leaves = jax.tree.leaves(list(cache.keys()) + list(cache.values()))
-        for leaf in leaves:
-            assert not isinstance(leaf, jax.core.Tracer), (
-                f"Tracer leaked into {cached_fn.__name__}._cache"
-            )
+    # Functions that close over traced values must not be cached
+    (mcmc,) = mcmcs
+    assert not mcmc._cache
+    assert cached_by_owners
+    for fn in cached_by_owners:
+        assert not hasattr(fn, "_numpyro_cache")
 
 
 @pytest.mark.parametrize("num_chains", [1, 2])
@@ -1634,3 +1642,42 @@ def test_pytree_object_arg_is_not_copied():
     mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
     mcmc.run(random.key(0), prior)
     assert priors[0] is prior
+
+
+@pytest.mark.parametrize("progress_bar", [False, True])
+@pytest.mark.parametrize("to_array", [np.array, jnp.array])
+def test_args_are_freed(progress_bar, to_array):
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
+    refs = []
+    for i in range(10):
+        mcmc.run(random.key(0), to_array([i, i], dtype=np.float32))
+        refs.append(weakref.ref(mcmc._args[0]))
+
+    def num_alive():
+        gc.collect()
+        return sum(ref() is not None for ref in refs)
+
+    assert num_alive() == 8  # the compiled functions of the last 8 runs
+    del mcmc
+    assert num_alive() == 0
+
+
+def test_recently_used_args_stay_cached():
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, progress_bar=False)
+    ys = [np.full(2, i, dtype=np.float32) for i in range(9)]
+    for y in ys[:8]:
+        mcmc.run(random.key(0), y)
+    first = next(iter(mcmc._cache))
+    mcmc.run(random.key(0), ys[0])  # now the most recently used
+    mcmc.run(random.key(0), ys[8])  # evicts `ys[1]`
+    assert first in mcmc._cache
+    assert len(mcmc._cache) == 8
