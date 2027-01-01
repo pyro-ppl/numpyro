@@ -46,8 +46,12 @@ env:
   JAX_PLATFORMS: cpu
 
 jobs:
+  pr-title:
+    uses: ./.github/workflows/pr-title-check.yml
+
   benchmark:
     runs-on: ubuntu-latest
+    needs: pr-title
     timeout-minutes: 120
 
     steps:

@@ -96,4 +96,35 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 - Create PRNG keys with `jax.random.key`, never the legacy `jax.random.PRNGKey`, in code, tests, docstrings, examples and notebooks. The library still accepts legacy keys from users (`numpyro.util.is_prng_key`), so only tests of that support may create them.
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
 - Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
-- PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.
+- PRs target `master` on `pyro-ppl/numpyro`. Commit subjects follow the same format as PR titles, below.
+
+### Pull request titles
+
+PR titles must follow `<type>: <title>` or `<type>(<scope>, ...): <title>`:
+
+```text
+fix: resolve incorrect sampling behavior
+fix(gh-12312, distributions): resolve shape mismatch in log_prob
+[WIP] feat(infer, contrib.hsgp): support a new kernel
+```
+
+| Type | Use for | Labels added |
+|---|---|---|
+| `fix` | Bug fixes | `bug` |
+| `feat` | New features | `enhancement` |
+| `doc` or `docs` | Documentation | `documentation` |
+| `perf` | Performance | `performance` |
+| `refactor` | Restructuring without a behavior change | `refactor` |
+| `test` | Tests only | `test` |
+| `ci` | CI workflows | `ci`, `github_actions` |
+| `chore` | Dependencies, releases and other maintenance | `maintenance` |
+
+- The type is lowercase, and a space follows the colon.
+- For work in progress, put `[WIP]` and a space in front of the type.
+- Scopes are optional and comma-separated. Each is an issue reference, written exactly as `gh-12312`, or a module such as `infer`, `util` or `contrib.hsgp`.
+- The scopes `distributions`, `infer` and `contrib` (and their submodules) also add the `distributions`, `inference` and `contrib` labels. Other scopes add no label.
+- An invalid title gets the `needs title fix` label, and the CI and benchmark jobs do not run. Editing the title to a valid one removes the label and re-runs them.
+- Labels from an earlier valid title are not removed; remove them by hand if the type changes.
+- `regression` (worked in an earlier release) is always added by hand.
+
+To add a type or an area label, edit the maps in `.github/scripts/pr-title.js`, run `node .github/scripts/pr-title.js` to check them, and update the table above.

@@ -1,8 +1,8 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Requests reviewers and adds the "awaiting review" label to a newly opened
-# pull request, on behalf of pr-triage-trigger.yml.
+# Requests reviewers for a newly opened pull request, on behalf of
+# pr-triage-trigger.yml. Labels are added by pr-label-apply.yml.
 #
 # It holds a write token, so it must never execute anything out of the pull
 # request: it checks out nothing, and it identifies the pull request only from
@@ -27,7 +27,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Request reviews and add labels
+      - name: Request reviews
         uses: actions/github-script@v7
         with:
           script: |
@@ -42,7 +42,7 @@ jobs:
             // Prefer the PR at the commit the run saw, but fall back to any
             // open PR from that branch: a first-time contributor's run waits
             // for approval, and they may have pushed again in the meantime.
-            // A label and review requests are still right for the new head.
+            // Review requests are still right for the new head.
             const pr = pulls.find((p) => p.head.sha === run.head_sha) ?? pulls[0];
             if (!pr) {
               core.info(
@@ -60,9 +60,3 @@ jobs:
                 reviewers,
               });
             }
-
-            await github.rest.issues.addLabels({
-              ...context.repo,
-              issue_number: pr.number,
-              labels: ["awaiting review"],
-            });

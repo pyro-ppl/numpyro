@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Signals that a pull request was opened, so that pr-triage-apply.yml can
-# request reviewers and add labels.
+# request reviewers.
 #
 # GitHub blocks pull_request_target on public repositories by default, and a
 # fork's pull_request run only gets a read-only token. So this run does nothing

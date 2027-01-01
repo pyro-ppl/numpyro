@@ -98,6 +98,8 @@ For relevant design questions to consider, see past [design documents](https://g
 
 Please read the [pull request policy](#pull-request-policy) first. Recurrent contributors should also open an issue for discussion before submitting a larger change.
 
+The PR title must follow the format `<type>(<scope>, ...): <title>`, for example `fix(gh-123, distributions): correct the mean`. CI does not run until it does. See [Pull request titles](AGENTS.md#pull-request-titles) for the types and scopes.
+
 In your PR, please include:
 - Changes made
 - Links to related issues/PRs, with a closing keyword for the issue you are assigned to (for example `Fixes #123`)
@@ -106,5 +108,5 @@ In your PR, please include:
 
 If you add new files, please run `uv run make license` to automatically add copyright headers.
 
-For speculative changes meant for early-stage review, include `[WIP]` in the PR's title.
+For speculative changes meant for early-stage review, put `[WIP]` at the start of the PR's title, for example `[WIP] feat: add a sampler`.
 (One of the maintainers will add the `WIP` tag.)
