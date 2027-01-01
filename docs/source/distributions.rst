@@ -412,14 +412,6 @@ RelaxedBernoulliLogits
     :show-inheritance:
     :member-order: bysource
 
-SchechterMag
-^^^^^^^^^^^^
-.. autoclass:: numpyro.distributions.continuous.SchechterMag
-    :members:
-    :undoc-members:
-    :show-inheritance:
-    :member-order: bysource
-
 SkewMultivariateNormal
 ^^^^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.SkewMultivariateNormal
@@ -900,6 +892,14 @@ RightTruncatedDistribution
 RightTruncatedGamma
 ^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.truncated.RightTruncatedGamma
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+SchechterMag
+^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.truncated.SchechterMag
     :members:
     :undoc-members:
     :show-inheritance:

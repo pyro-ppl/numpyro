@@ -2252,3 +2252,199 @@ class LowerTruncatedPowerLaw(Distribution):
         u = random.uniform(key, sample_shape + self.batch_shape)
         samples = self.icdf(u)
         return samples
+
+
+_MAG_TO_LOG = 0.4 * math.log(10.0)
+# shortcut: a fixed 64-node rule loses digits for |alpha| >~ 50 on wide supports,
+# raise the node count if such slopes are reported
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(64)
+
+
+class SchechterMag(Distribution):
+    r"""Schechter distribution over absolute magnitudes: the single Schechter
+    luminosity function [1] expressed in magnitude space and truncated to the interval
+    :math:`[\mathrm{low}, \mathrm{high}]`.
+
+    .. math::
+        f(m \mid \alpha, m^*) = \frac{0.4 \ln(10)}{Z}\, x(m)^{\alpha + 1} e^{-x(m)},
+        \qquad x(m) = 10^{-0.4 (m - m^*)},
+        \qquad \mathrm{low} \leq m \leq \mathrm{high},
+
+    where :math:`\alpha` is the faint-end slope, :math:`m^*` is the characteristic
+    magnitude and the normalization constant is
+
+    .. math::
+        Z = 0.4 \ln(10) \int_{\mathrm{low}}^{\mathrm{high}}
+        x(m)^{\alpha + 1} e^{-x(m)}\, dm
+        = \Gamma\left(\alpha + 1, x(\mathrm{high})\right)
+        - \Gamma\left(\alpha + 1, x(\mathrm{low})\right),
+
+    with :math:`\Gamma(a, x)` the upper incomplete gamma function. Under the change of
+    variables :math:`x = 10^{-0.4 (m - m^*)}` this is a Gamma density with
+    concentration :math:`\alpha + 1` truncated to
+    :math:`[x(\mathrm{high}), x(\mathrm{low})]`. The truncation keeps it proper for
+    :math:`\alpha \leq -1`, where that concentration is not positive.
+
+    Without the truncation the number of objects diverges for :math:`\alpha \leq -1`
+    and the integrated luminosity for :math:`\alpha \leq -2`, so :math:`\alpha > -2`
+    is the physically sensible range. It is not enforced, because the truncated
+    density is proper for every real :math:`\alpha`.
+
+    The number-density amplitude :math:`\phi^*` of the luminosity function does not
+    affect the normalized density. To also infer :math:`\phi^*`, add a Poisson term on
+    the number of observed objects; see :attr:`log_normalization`.
+
+    :param alpha: faint-end slope :math:`\alpha`.
+    :param m_star: characteristic magnitude :math:`m^*`.
+    :param low: lower (bright-end) bound of the magnitude interval.
+    :param high: upper (faint-end) bound of the magnitude interval.
+
+    .. note::
+        :math:`Z` is computed with a 64-node Gauss-Legendre rule in magnitude space
+        instead of incomplete gamma functions, whose recurrence for
+        :math:`\alpha + 1 \leq 0` cancels near integer slopes. Integer slopes such as
+        :math:`\alpha = -1` are therefore ordinary points, and ``log_prob``, ``cdf``
+        and ``icdf`` are differentiable in every parameter. ``cdf`` costs 64 density
+        evaluations per value and ``icdf`` inverts it by bisection. The rule loses
+        accuracy for :math:`|\alpha| \gtrsim 50` on supports tens of magnitudes wide.
+
+    **References:**
+
+    1. Schechter, P. (1976). An analytic expression for the luminosity function for
+       galaxies. *The Astrophysical Journal*, 203, 297-306.
+       https://doi.org/10.1086/154079
+    """
+
+    arg_constraints = {
+        "alpha": constraints.real,
+        "m_star": constraints.real,
+        "low": constraints.dependent(is_discrete=False, event_dim=0),
+        "high": constraints.dependent(is_discrete=False, event_dim=0),
+    }
+    reparametrized_params = ["alpha", "m_star", "low", "high"]
+
+    def __init__(
+        self,
+        alpha: ArrayLike,
+        m_star: ArrayLike,
+        low: ArrayLike,
+        high: ArrayLike,
+        *,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        self.alpha, self.m_star, self.low, self.high = promote_shapes(
+            alpha, m_star, low, high
+        )
+        batch_shape = lax.broadcast_shapes(
+            jnp.shape(alpha), jnp.shape(m_star), jnp.shape(low), jnp.shape(high)
+        )
+        super().__init__(batch_shape, validate_args=validate_args)
+
+    @constraints.dependent_property(is_discrete=False, event_dim=0)
+    def support(self) -> Constraint:
+        return constraints.interval(self.low, self.high)
+
+    @lazy_property
+    def _log_x_high(self):
+        return _MAG_TO_LOG * (self.m_star - self.high)
+
+    def _log_kernel(self, offset: ArrayLike) -> Array:
+        """Log of ``x^(alpha + 1) e^-x`` at magnitude ``high - offset``, relative to
+        its value at ``high``.
+
+        Working with offsets from ``high`` keeps the kernel finite and resolvable
+        when the support lies far bright of ``m_star``, where the density is a spike
+        at ``high`` narrower than the spacing of single-precision magnitudes.
+        """
+        scaled = _MAG_TO_LOG * jnp.asarray(offset)
+        return (self.alpha + 1.0) * scaled - jnp.exp(self._log_x_high) * jnp.expm1(
+            scaled
+        )
+
+    @lazy_property
+    def _width(self):
+        """Offset below ``high`` past which the density is negligible, at most the
+        width of the support."""
+        concentration = self.alpha + 1.0
+        drop = -math.log(jnp.finfo(jnp.result_type(float)).eps)
+        # The kernel is concave in the offset and peaks at x = max(alpha + 1, x_high).
+        # Once it is `drop` below the peak it only falls faster, and `excess` bounds
+        # the distance in x from x_high to that point.
+        excess = (
+            jnp.maximum(concentration - jnp.exp(self._log_x_high), 0.0)
+            + drop
+            + jnp.sqrt(drop * (drop + 2.0 * jnp.maximum(concentration, 0.0)))
+        )
+        # log1p(excess / x_high); the ratio itself overflows far faint of m_star
+        reach = jnp.logaddexp(0.0, jnp.log(excess) - self._log_x_high) / _MAG_TO_LOG
+        return jnp.minimum(self.high - self.low, reach)
+
+    def _quadrature(self, start: ArrayLike) -> tuple[Array, Array]:
+        """Gauss-Legendre offsets and weights on ``[start, _width]``, node axis
+        first."""
+        half = 0.5 * jnp.maximum(self._width - start, 0.0)
+        shape = (-1,) + (1,) * jnp.ndim(half)
+        nodes, weights = _GL_NODES.reshape(shape), _GL_WEIGHTS.reshape(shape)
+        return jnp.add(start, half * (nodes + 1.0)), half * weights
+
+    @lazy_property
+    def _log_integral(self):
+        """Log of the integral of the relative kernel over the support."""
+        offsets, weights = self._quadrature(0.0)
+        return logsumexp(self._log_kernel(offsets), b=weights, axis=0)
+
+    @property
+    def log_normalization(self) -> Array:
+        r"""Logarithm of the normalization constant :math:`Z`. For a number-density
+        amplitude :math:`\phi^*` and a survey volume :math:`V`, the expected number
+        of objects in the magnitude interval is :math:`\phi^* V Z`, the rate of the
+        Poisson term that constrains :math:`\phi^*`.
+        """
+        return (
+            math.log(_MAG_TO_LOG)
+            + (self.alpha + 1.0) * self._log_x_high
+            - jnp.exp(self._log_x_high)
+            + self._log_integral
+        )
+
+    @property
+    def normalization(self) -> Array:
+        r"""The normalization constant :math:`Z`. It underflows to zero when the
+        support lies several magnitudes bright of :math:`m^*`; use
+        :attr:`log_normalization` there.
+        """
+        return jnp.exp(self.log_normalization)
+
+    def sample(
+        self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
+    ) -> Array:
+        assert is_prng_key(key)
+        assert key is not None
+        u = random.uniform(key, sample_shape + self.batch_shape)
+        return self.icdf(u)
+
+    def _pdf(self, value: ArrayLike) -> Array:
+        """Density without support validation, for the Newton step in ``icdf``."""
+        return jnp.exp(self._log_kernel(self.high - value) - self._log_integral)
+
+    @validate_sample
+    def log_prob(self, value: ArrayLike) -> Array:
+        return self._log_kernel(self.high - value) - self._log_integral
+
+    @cdf_within_support
+    def cdf(self, value: ArrayLike) -> Array:
+        offsets, weights = self._quadrature(self.high - value)
+        density = jnp.exp(self._log_kernel(offsets) - self._log_integral)
+        return jnp.clip(jnp.sum(weights * density, axis=0), 0.0, 1.0)
+
+    def icdf(self, q: ArrayLike) -> Array:
+        shape = lax.broadcast_shapes(jnp.shape(q), self.batch_shape)
+        # Bracket only the magnitudes that carry mass, so that the bisection still
+        # resolves the density when it is a spike at `high`.
+        x = _icdf_by_bisection(
+            self.cdf, self._pdf, q, self.high - self._width, self.high, shape
+        )
+        # The Newton step in the bisection can overshoot the bounds by rounding.
+        x = jnp.clip(x, self.low, self.high)
+        invalid = jnp.logical_or(jnp.less(q, 0), jnp.greater(q, 1))
+        return jnp.where(invalid, jnp.nan, x)

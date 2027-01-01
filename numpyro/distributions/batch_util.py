@@ -68,6 +68,7 @@ from numpyro.distributions.truncated import (
     LeftTruncatedGamma,
     RightTruncatedDistribution,
     RightTruncatedGamma,
+    SchechterMag,
     TwoSidedTruncatedDistribution,
     TwoSidedTruncatedGamma,
 )
@@ -442,6 +443,13 @@ def _vmap_over_two_sided_truncated_gamma(
     dist_axes.base_dist = None
     dist_axes._support = vmap_over(dist._support, lower_bound=low, upper_bound=high)
     return dist_axes
+
+
+@vmap_over.register
+def _vmap_over_schechter_mag(
+    dist: SchechterMag, alpha=None, m_star=None, low=None, high=None
+):
+    return _default_vmap_over(dist, alpha=alpha, m_star=m_star, low=low, high=high)
 
 
 @vmap_over.register

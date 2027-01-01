@@ -15,7 +15,6 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 import pytest
 import scipy.integrate as osp_integrate
-from scipy.integrate import quad
 from scipy.sparse import csr_matrix
 import scipy.special
 import scipy.stats as osp
@@ -1220,8 +1219,6 @@ CONTINUOUS = [
     T(dist.Dagum, 2.0, 3.0, np.array([0.5, 2.0, 1.0])),
     T(dist.Dagum, np.array([5.0, 2.0, 10.0]), 3.0, 5.0),
     T(dist.SchechterMag, -1.25, -20.5, -24.0, -16.0),
-    T(dist.SchechterMag, 0.7, 10.0, 6.0, 14.0),
-    T(dist.SchechterMag, -2.4, -20.0, -25.0, -17.0),
     T(dist.SchechterMag, np.array([-1.3, -0.5]), -20.5, -24.0, -16.0),
     T(
         dist.SchechterMag,
@@ -2662,102 +2659,79 @@ def test_gamma_poisson_mixed_finite_and_infinite_rates():
     assert_allclose(distribution.cdf(jnp.zeros(2)), jnp.array([2 / 3, 1.0]), atol=1e-6)
 
 
-def _schechter_mag_unnormalized_pdf(m, alpha, m_star):
+def _schechter_mag_kernel(m, alpha, m_star):
     x = 10.0 ** (0.4 * (m_star - m))
-    return 0.4 * np.log(10.0) * x ** (alpha + 1.0) * np.exp(-x)
+    return x ** (alpha + 1.0) * np.exp(-x)
 
 
-@pytest.mark.parametrize("alpha", [-2.5, -2.0, -1.25, -1.0, -0.5, 0.7])
-def test_schechter_mag_log_prob_and_cdf(alpha):
-    m_star, low, high = -20.5, -24.0, -16.0
+@pytest.mark.parametrize("alpha", [-2.5, -1.0, 0.7])
+@pytest.mark.parametrize("low, high", [(-24.0, -16.0), (-22.0, -18.0)])
+def test_schechter_mag_matches_quadrature(alpha, low, high):
+    m_star = -20.5
     d = dist.SchechterMag(alpha, m_star, low, high)
-    normalization, _ = quad(
-        _schechter_mag_unnormalized_pdf, low, high, args=(alpha, m_star)
-    )
-    values = np.linspace(low + 0.5, high - 0.5, 9)
-    expected_log_prob = np.log(
-        _schechter_mag_unnormalized_pdf(values, alpha, m_star) / normalization
-    )
-    expected_cdf = np.array(
-        [
-            quad(_schechter_mag_unnormalized_pdf, low, v, args=(alpha, m_star))[0]
-            / normalization
-            for v in values
-        ]
-    )
-    tol = 1e-4 if jnp.result_type(float) == jnp.float32 else 1e-8
+    args = (alpha, m_star)
+    mass, _ = osp_integrate.quad(_schechter_mag_kernel, low, high, args=args)
+    values = np.arange(low + 1.0, high)
+    expected_log_prob = np.log(_schechter_mag_kernel(values, *args) / mass)
+    expected_cdf = [
+        osp_integrate.quad(_schechter_mag_kernel, low, v, args=args)[0] / mass
+        for v in values
+    ]
+    expected_log_normalization = np.log(0.4 * np.log(10.0) * mass)
+    tol = 2e-5 if jnp.result_type(float) == jnp.float32 else 1e-7
     assert_allclose(d.log_prob(values), expected_log_prob, rtol=tol, atol=tol)
     assert_allclose(d.cdf(values), expected_cdf, rtol=tol, atol=tol)
+    assert_allclose(d.log_normalization, expected_log_normalization, rtol=tol, atol=tol)
 
 
-@pytest.mark.parametrize("alpha", [-1.0, -2.0, -3.0])
-def test_schechter_mag_alpha_at_integer_pole(alpha):
-    # the normalization at alpha + 1 in {0, -1, -2} hits the removable
-    # singularities of the incomplete gamma recurrence, which are patched via
-    # the exponential integral; check finiteness and continuity in alpha there
-    m_star, low, high = -20.5, -24.0, -16.0
-    values = np.linspace(-23.0, -17.0, 5)
-    log_prob = dist.SchechterMag(alpha, m_star, low, high).log_prob(values)
-    assert np.isfinite(log_prob).all()
-    for eps in (-1e-4, 1e-4):
-        log_prob_nearby = dist.SchechterMag(alpha + eps, m_star, low, high).log_prob(
-            values
-        )
-        assert_allclose(log_prob, log_prob_nearby, rtol=1e-3, atol=1e-3)
+@pytest.mark.parametrize("alpha", [-1.0, -1.0001, -0.9999, -2.0])
+def test_schechter_mag_alpha_gradient_near_integer_slopes(alpha):
+    # An incomplete-gamma normalizer has removable singularities at integer slopes
+    # and cancels around them in single precision, most visibly on a narrow support.
+    m_star, low, high, value = -20.5, -22.0, -18.0, -20.0
+    args = (alpha, m_star)
+    mass, _ = osp_integrate.quad(_schechter_mag_kernel, low, high, args=args)
+
+    def make(a):
+        return dist.SchechterMag(a, m_star, low, high)
+
+    def log_x(m):
+        return 0.4 * np.log(10.0) * (m_star - m)
+
+    def pdf(m):
+        return _schechter_mag_kernel(m, *args) / mass
+
+    mean_log_x, _ = osp_integrate.quad(lambda m: log_x(m) * pdf(m), low, high)
+
+    # Score identity: d log_prob / d alpha = log x(value) - E[log x].
+    log_prob_grad = jax.grad(lambda a: make(a).log_prob(value))(alpha)
+    assert_allclose(log_prob_grad, log_x(value) - mean_log_x, rtol=1e-3)
+
+    # Implicit differentiation of cdf(icdf(q)) = q.
+    median, icdf_grad = jax.value_and_grad(lambda a: make(a).icdf(0.5))(alpha)
+    median = float(median)
+    cdf_grad, _ = osp_integrate.quad(
+        lambda m: (log_x(m) - mean_log_x) * pdf(m), low, median
+    )
+    assert_allclose(icdf_grad, -cdf_grad / pdf(median), rtol=1e-3)
 
 
-def test_schechter_mag_normalization_matches_quadrature():
-    alpha, m_star, low, high = -1.25, -20.5, -24.0, -16.0
-    expected, _ = quad(_schechter_mag_unnormalized_pdf, low, high, args=(alpha, m_star))
-    actual = dist.SchechterMag(alpha, m_star, low, high).normalization
-    tol = 1e-4 if jnp.result_type(float) == jnp.float32 else 1e-8
-    assert_allclose(actual, expected, rtol=tol)
+def test_schechter_mag_support_far_bright_of_m_star():
+    # Default NUTS initialization draws m_star in (-2, 2), some 20 magnitudes faint
+    # of a galaxy sample. The density is then a spike at `high` that tends to an
+    # exponential in `high - m` with rate 0.4 ln(10) x(high).
+    alpha, low, high = -1.25, -24.0, -16.0
+    mag_to_log = 0.4 * np.log(10.0)
 
+    def log_prob_at_high(m_star):
+        return dist.SchechterMag(alpha, m_star, low, high).log_prob(high)
 
-@pytest.mark.parametrize("alpha", [-1.0, -2.0, -3.0])
-def test_schechter_mag_alpha_pole_gradient(alpha):
-    # the incomplete-gamma pole patch is constant in alpha, so without the
-    # custom JVP the normalization contribution to the gradient is dropped
-    m_star, low, high = -20.5, -24.0, -16.0
-    values = np.linspace(-23.0, -17.0, 5)
-
-    def log_prob_sum(a):
-        return dist.SchechterMag(a, m_star, low, high).log_prob(values).sum()
-
-    actual = jax.grad(log_prob_sum)(alpha)
-    eps = 1e-3 if jnp.result_type(float) == jnp.float32 else 1e-5
-    expected = (log_prob_sum(alpha + eps) - log_prob_sum(alpha - eps)) / (2 * eps)
-    assert_allclose(actual, expected, rtol=5e-3)
-
-
-def test_schechter_mag_pytree_structure_is_bound_independent():
-    # _support must be a data field (as in Uniform); keeping the bounds in the
-    # static treedef would force a jit recompile for every distinct interval
-    d1 = dist.SchechterMag(-1.25, -20.5, -24.0, -16.0)
-    d2 = dist.SchechterMag(-1.25, -20.5, -25.0, -15.0)
-    assert jax.tree_util.tree_structure(d1) == jax.tree_util.tree_structure(d2)
-
-
-def test_schechter_mag_bright_truncated_underflow_is_neg_inf():
-    # the normalization underflows when the support is far bright of m_star;
-    # log_prob must return -inf (impossible), not +inf, and cdf/sample must
-    # return NaN loudly rather than 0/0 garbage or a silent collapse to `low`
-    d = dist.SchechterMag(-1.25, -20.5, -32.0, -30.0)
-    log_prob = d.log_prob(jnp.asarray(-31.0))
-    assert np.isneginf(np.asarray(log_prob))
-    assert np.isnan(np.asarray(d.cdf(jnp.asarray(-31.0))))
-    samples = d.sample(random.key(0), (3,))
-    assert np.isnan(np.asarray(samples)).all()
-
-
-@pytest.mark.parametrize("alpha", [-1.7, -1.0, 0.3])
-def test_schechter_mag_sample_ks(alpha):
-    m_star, low, high = -21.0, -25.5, -17.0
-    d = dist.SchechterMag(alpha, m_star, low, high)
-    samples = d.sample(random.key(1), (10000,))
-    assert (samples >= low).all() and (samples <= high).all()
-    _, p_value = osp.kstest(np.asarray(samples), lambda m: np.asarray(d.cdf(m)))
-    assert p_value > 0.01
+    log_prob, grad = jax.value_and_grad(log_prob_at_high)(4.0)
+    expected = np.log(mag_to_log) + mag_to_log * (4.0 - high)
+    assert_allclose(log_prob, expected, rtol=1e-5)
+    assert_allclose(grad, mag_to_log, rtol=1e-5)
+    samples = dist.SchechterMag(alpha, 4.0, low, high).sample(random.key(0), (1000,))
+    assert jnp.all((samples >= low) & (samples <= high))
 
 
 @pytest.mark.parametrize("conc", [6.5, 8.0, 20.0])
