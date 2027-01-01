@@ -801,7 +801,7 @@ class HMC(MCMCKernel):
         `return_deterministic=False` and the model has no value-dependent supports, this is a
         transform-only function (:func:`~numpyro.infer.util.transform_fn`) that never runs the
         model; otherwise it replays the model (:func:`~numpyro.infer.util.constrain_fn`).
-        Composite kernels use the transform-only form to condition sibling blocks. Requires
+        Composite kernels use this function to condition sibling blocks. Requires
         :meth:`init` to have run.
 
         :param tuple model_args: arguments provided to the model.

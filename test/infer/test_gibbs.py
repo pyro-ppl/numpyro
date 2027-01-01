@@ -446,6 +446,24 @@ def test_discrete_kernels_reject_value_dependent_supports(make_kernel):
         make_kernel(model).init(random.key(0), 10, None, (), {})
 
 
+def test_hmc_block_supports_within_block():
+    # v has a fixed array bound and the bound of u is set by s, a site of the same HMC block
+    def model():
+        b = numpyro.sample("b", dist.Bernoulli(0.5))
+        s = numpyro.sample("s", dist.LogNormal(0.0, 1.0))
+        numpyro.sample("u", dist.Uniform(0.0, s))
+        numpyro.sample("v", dist.Uniform(0.0, jnp.array([1.0, 2.0])))
+        numpyro.sample("obs", dist.Normal(b, 1.0), obs=0.3)
+
+    mcmc = MCMC(
+        DiscreteHMCGibbs(NUTS(model)), num_warmup=50, num_samples=50, progress_bar=False
+    )
+    mcmc.run(random.key(0))
+    samples = mcmc.get_samples()
+    assert (samples["u"] < samples["s"]).all()
+    assert (samples["v"] < jnp.array([1.0, 2.0])).all()
+
+
 def _mixed_discrete_model():
     c = numpyro.sample("c", dist.Bernoulli(0.7))
     z = numpyro.sample("z", dist.Normal(0.0, 1.0))
