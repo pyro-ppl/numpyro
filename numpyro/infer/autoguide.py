@@ -721,43 +721,73 @@ class AutoStructured(AutoGuide):
             if any(order.get(u, len(order)) >= order.get(d, -1) for u in upstreams):
                 raise ValueError(f"'{d}' must depend on earlier latent sites.")
 
+    def _sample_perturbation(self, name, n, sample_shape):
+        """
+        Samples the scaled noise of site ``name``, flattened, before its upstream
+        dependencies are added. Also returns the log diagonal of its scale factor,
+        or ``None`` for a ``"delta"`` conditional, whose noise is zero.
+        """
+        conditional = self.conditionals[name]
+        if conditional not in ("delta", "normal", "mvn"):
+            raise ValueError(f"Unsupported conditional type: {conditional}")
+        if conditional == "delta":
+            return jnp.zeros(sample_shape + (n,)), None
+        perturbation = numpyro.sample(
+            f"{name}_aux",
+            dist.Normal(0, 1).expand(sample_shape + (n,)).to_event(1),
+            infer={"is_auxiliary": True, "block_plates": set(self._prototype_frames)},
+        )
+        scale = numpyro.param(
+            f"{name}_{self.prefix}_scale",
+            jnp.full(n, self._init_scale),
+            constraint=self.scale_constraint,
+        )
+        log_diag = jnp.log(scale)
+        if conditional == "mvn":
+            scale_tril = numpyro.param(
+                f"{name}_{self.prefix}_scale_tril",
+                jnp.eye(n),
+                constraint=self.scale_tril_constraint,
+            )
+            perturbation = perturbation @ scale_tril.T
+            log_diag = log_diag + jnp.log(jnp.diagonal(scale_tril))
+        return perturbation * scale, log_diag
+
+    def _make_delta(self, name, unconstrained, log_diag):
+        """
+        Wraps the constrained value of site ``name`` in a Delta. Its ``log_density``
+        is minus the log Jacobian determinant of the draw, or zero when
+        ``log_diag`` is ``None`` (a ``"delta"`` conditional).
+        """
+        site = self._sites[name]
+        with helpful_support_errors(site):
+            transform = biject_to(site["fn"].support)
+        value = transform(unconstrained)
+        event_dim = site["fn"].event_dim
+        if log_diag is None:
+            return dist.Delta(value, event_dim=event_dim)
+        shape = jnp.shape(self._init_locs[name])
+        # Keep the batch shape (plates, sample_shape) so it is not broadcast.
+        batch_ndim = jnp.ndim(site["value"]) - event_dim
+        log_abs_det = transform.log_abs_det_jacobian(unconstrained, value)
+        log_density = -sum_rightmost(
+            log_diag.reshape(shape), len(shape) - batch_ndim
+        ) - sum_rightmost(
+            log_abs_det, jnp.ndim(log_abs_det) - jnp.ndim(value) + event_dim
+        )
+        return dist.Delta(value, log_density, event_dim=event_dim)
+
     def get_deltas(self, sample_shape=()):
         """
         Draws each latent site as a :class:`~numpyro.distributions.Delta` whose
         ``log_density`` is minus the log Jacobian determinant of the draw.
         """
-        block_plates = set(self._prototype_frames)
         perturbations, deltas = {}, {}
-        for name, site in self._sites.items():
+        for name in self._sites:
             init_loc = self._init_locs[name]
             shape, n = jnp.shape(init_loc), jnp.size(init_loc)
             loc = numpyro.param(f"{name}_{self.prefix}_loc", init_loc.reshape(-1))
-            conditional = self.conditionals[name]
-            if conditional not in ("delta", "normal", "mvn"):
-                raise ValueError(f"Unsupported conditional type: {conditional}")
-            perturbation = jnp.zeros(sample_shape + (n,))
-            if conditional != "delta":
-                perturbation = numpyro.sample(
-                    f"{name}_aux",
-                    dist.Normal(0, 1).expand(sample_shape + (n,)).to_event(1),
-                    infer={"is_auxiliary": True, "block_plates": block_plates},
-                )
-                scale = numpyro.param(
-                    f"{name}_{self.prefix}_scale",
-                    jnp.full(n, self._init_scale),
-                    constraint=self.scale_constraint,
-                )
-                log_det = jnp.log(scale)
-                if conditional == "mvn":
-                    scale_tril = numpyro.param(
-                        f"{name}_{self.prefix}_scale_tril",
-                        jnp.eye(n),
-                        constraint=self.scale_tril_constraint,
-                    )
-                    perturbation = perturbation @ scale_tril.T
-                    log_det = log_det + jnp.log(jnp.diagonal(scale_tril))
-                perturbation = perturbation * scale
-
+            perturbation, log_diag = self._sample_perturbation(name, n, sample_shape)
             # Shearing by upstream perturbations does not change the Jacobian.
             for u in self.dependencies.get(name, ()):
                 weight = numpyro.param(
@@ -766,23 +796,8 @@ class AutoStructured(AutoGuide):
                 )
                 perturbation = perturbation + perturbations[u] @ weight.T
             perturbations[name] = perturbation
-
             unconstrained = (loc + perturbation).reshape(sample_shape + shape)
-            with helpful_support_errors(site):
-                transform = biject_to(site["fn"].support)
-            value = transform(unconstrained)
-            event_dim = site["fn"].event_dim
-            log_density = 0.0
-            if conditional != "delta":
-                # Keep the batch shape (plates, sample_shape) so it is not broadcast.
-                batch_ndim = jnp.ndim(site["value"]) - event_dim
-                log_abs_det = transform.log_abs_det_jacobian(unconstrained, value)
-                log_density = -sum_rightmost(
-                    log_det.reshape(shape), len(shape) - batch_ndim
-                ) - sum_rightmost(
-                    log_abs_det, jnp.ndim(log_abs_det) - jnp.ndim(value) + event_dim
-                )
-            deltas[name] = dist.Delta(value, log_density, event_dim=event_dim)
+            deltas[name] = self._make_delta(name, unconstrained, log_diag)
         return deltas
 
     def __call__(self, *args, **kwargs):
