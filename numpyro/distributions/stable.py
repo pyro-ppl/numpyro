@@ -24,15 +24,17 @@ _HALF_PI = np.pi / 2
 _SAMPLE_HOLE_RADIUS = 0.01
 _LOG_PROB_HOLE_RADIUS = 0.05
 # Half-width of the band around the S coords origin, Z = 0, where the
-# quadrature is unreliable, as in Pyro.
+# quadrature is unreliable, as in Pyro. The band shrinks quadratically once
+# stability is further than _ZERO_TOL_RADIUS from 1.
 _ZERO_TOL_ALPHA = 0.01
 _ZERO_TOL_DENSITY = 0.1
+_ZERO_TOL_RADIUS = 0.1
 # Gauss-Legendre points on each side of the integrand peak.
 _NUM_QUADRATURE_POINTS = 251
 _NUM_BISECTIONS = 40
 _PEAK_MARGIN = 1e-3
-# The tail series replaces the quadrature beyond |Z| = 10 wherever its last
-# term is below 1e-3 of its sum.
+# The tail series replaces the quadrature beyond |Z| = _TAIL_THRESHOLD wherever
+# its last term is below _TAIL_RTOL of its sum.
 _NUM_TAIL_TERMS = 10
 _TAIL_THRESHOLD = 10.0
 _TAIL_RTOL = 1e-3
@@ -138,13 +140,14 @@ def _log_W(
     # L, so V = pi/2 - d_hi and v = alpha * d_lo. Each sine below is evaluated
     # at whichever of x and pi - x is smaller, which keeps it accurate next to
     # both ends. This fails for alpha close to 1 or Z close to 0.
-    atan_b, pi_minus_L, pi_minus_alpha_L = domain
+    atan_b, _, pi_minus_L, pi_minus_alpha_L = domain
     tiny = jnp.finfo(jnp.result_type(d_lo)).tiny
     k = 1 / (alpha - 1)
 
     def log_sin(x: Array, pi_minus_x: Array) -> Array:
         # The sines are positive inside the domain; the floor only catches rounding.
-        return _log_floor(jnp.sin(jnp.where(x <= _HALF_PI, x, pi_minus_x)), tiny)
+        sin = jnp.sin(jnp.where(x <= _HALF_PI, x, pi_minus_x))
+        return jnp.log(jnp.maximum(sin, tiny))
 
     log_cos_V = log_sin(d_hi, pi_minus_L + d_lo)
     log_sin_v = log_sin(alpha * d_lo, pi_minus_alpha_L + alpha * d_hi)
@@ -166,12 +169,6 @@ def _log_W(
     )
 
 
-def _log_floor(x: Array, floor: ArrayLike) -> Array:
-    # log(max(x, floor)), with a zero rather than NaN gradient below the floor.
-    above = x > floor
-    return jnp.where(above, jnp.log(jnp.where(above, x, 1.0)), np.log(floor))
-
-
 # Recomputing the integrand in the backward pass halves the memory of gradients.
 @jax.checkpoint
 def _log_prob_given_uniform(
@@ -189,35 +186,40 @@ def _log_prob_given_uniform(
     return -jnp.exp(log_W) + log_W + jnp.log(jnp.abs(alpha / (alpha - 1))) - jnp.log(Z)
 
 
+def _log_W_at(s: Array, alpha: Array, Z: Array, domain: tuple[Array, ...]) -> Array:
+    # log W at the fraction s of the way along the integration domain.
+    length = domain[1]
+    return _log_W(length * s, length * (1 - s), alpha, Z, domain)
+
+
+# The functions given to lax.fori_loop and lax.cond live at module level: a
+# closure is a new function on every call, so each eager log_prob call would
+# recompile it.
+def _bisect(_: int, state: tuple) -> tuple:
+    lo, hi, (alpha, Z, domain) = state
+    mid = 0.5 * (lo + hi)
+    left = (_log_W_at(mid, alpha, Z, domain) > 0) == (alpha < 1)
+    return jnp.where(left, lo, mid), jnp.where(left, mid, hi), (alpha, Z, domain)
+
+
 def _split_fractions(
-    alpha: Array, Z: Array, length: Array, domain: tuple[Array, ...]
+    alpha: Array, Z: Array, domain: tuple[Array, ...]
 ) -> tuple[Array, Array]:
     # Fractions s and r = 1 - s of the domain to the left and right of the
     # integrand peak. The integrand W * exp(-W) peaks where W = 1, and W is
     # monotone in V (Nolan 1997): increasing for alpha < 1, decreasing for
     # alpha > 1, so we bisect for it.
-    def log_W(s: Array, alpha: Array, Z: Array, length: Array, domain: tuple) -> Array:
-        return _log_W(length * s, length * (1 - s), alpha, Z, domain)
-
-    args = (alpha, Z, length, domain)
-    fixed = jax.tree.map(lax.stop_gradient, args)
-    increasing = fixed[0] < 1
-
-    def bisect(_: int, bounds: tuple[Array, Array]) -> tuple[Array, Array]:
-        lo, hi = bounds
-        mid = 0.5 * (lo + hi)
-        left = (log_W(mid, *fixed) > 0) == increasing
-        return jnp.where(left, lo, mid), jnp.where(left, mid, hi)
-
-    zero = jnp.zeros_like(fixed[2])
-    lo, hi = lax.fori_loop(0, _NUM_BISECTIONS, bisect, (zero, zero + 1))
+    args = (alpha, Z, domain)
+    zero = jnp.zeros_like(domain[1])
+    state = (zero, zero + 1, jax.tree.map(lax.stop_gradient, args))
+    lo, hi, _ = lax.fori_loop(0, _NUM_BISECTIONS, _bisect, state)
     # Keep both sides wide enough for their nodes to resolve the peak.
     s = jnp.clip(0.5 * (lo + hi), _PEAK_MARGIN, 1 - _PEAK_MARGIN)
 
     # The quadrature error depends on s, so for gradients to match values s
     # must follow the peak: by the implicit function theorem on log W(s) = 0,
     # ds = -d(log W) / (d log W / ds).
-    g, g_s = jax.jvp(lambda s: log_W(s, *args), (s,), (jnp.ones_like(s),))
+    g, g_s = jax.jvp(lambda s: _log_W_at(s, *args), (s,), (jnp.ones_like(s),))
     g_s = lax.stop_gradient(g_s)
     free = (s > _PEAK_MARGIN) & (s < 1 - _PEAK_MARGIN) & (g_s != 0) & jnp.isfinite(g_s)
     s = s - jnp.where(free, (g - lax.stop_gradient(g)) / jnp.where(free, g_s, 1), 0)
@@ -240,9 +242,9 @@ def _integration_domain(alpha: Array, beta: Array) -> tuple[Array, ...]:
 def _log_quadrature(alpha: Array, beta: Array, Z: Array) -> Array:
     # Nolan's integral representation of the log density of Z > 0 (S coords),
     # by Gauss-Legendre rules on either side of the integrand peak.
-    atan_b, length, pi_minus_L, pi_minus_alpha_L = _integration_domain(alpha, beta)
-    domain = (atan_b, pi_minus_L, pi_minus_alpha_L)
-    s, r = _split_fractions(alpha, Z, length, domain)
+    domain = _integration_domain(alpha, beta)
+    length = domain[1]
+    s, r = _split_fractions(alpha, Z, domain)
     nodes, complements, log_weights = _gauss_legendre(_NUM_QUADRATURE_POINTS)
     dtype = jnp.result_type(length)
     shape = (-1,) + (1,) * jnp.ndim(length)
@@ -339,7 +341,7 @@ def _unsafe_alpha_log_prob(alpha: Array, beta: Array, x: Array) -> Array:
         _ZERO_TOL_DENSITY * np.pi * jnp.exp(-gammaln(1 + 1 / alpha)),
     )
     # Away from alpha=1 the quadrature stays accurate much closer to Z=0.
-    tol = tol * jnp.minimum(1.0, (0.1 / jnp.abs(1 - alpha)) ** 2)
+    tol = tol * jnp.minimum(1.0, (_ZERO_TOL_RADIUS / jnp.abs(1 - alpha)) ** 2)
     near = jnp.abs(Z) < tol
     # Near Z=0, interpolate in probability space between the exact density at 0
     # and the quadrature at the edge of the band, on the side of Z. Inputs are
@@ -360,6 +362,25 @@ def _unsafe_alpha_log_prob(alpha: Array, beta: Array, x: Array) -> Array:
     return jnp.where(near, interpolated, log_prob)
 
 
+def _interpolate_near_one(
+    log_prob_hi: Array, near: Array, alpha: Array, beta: Array, x: Array
+) -> Array:
+    # Interpolate between the band edges in probability space. Module-level for
+    # the same reason as _bisect.
+    log_prob_lo = _unsafe_alpha_log_prob(
+        jnp.where(near, 1 - _LOG_PROB_HOLE_RADIUS, alpha), beta, x
+    )
+    weight = jnp.where(near, (alpha - 1) / (2 * _LOG_PROB_HOLE_RADIUS) + 0.5, 0.5)
+    interpolated = jnp.logaddexp(
+        log_prob_hi + jnp.log(weight), log_prob_lo + jnp.log1p(-weight)
+    )
+    return jnp.where(near, interpolated, log_prob_hi)
+
+
+def _keep_upper_edge(log_prob_hi: Array, *_: Array) -> Array:
+    return log_prob_hi
+
+
 def _stable_log_prob(
     alpha: ArrayLike, beta: ArrayLike, x: ArrayLike, coords: str
 ) -> Array:
@@ -368,24 +389,14 @@ def _stable_log_prob(
     if coords == "S":
         x = jnp.where(alpha == 1, x, x - beta * _tan_half_pi(alpha))
 
-    # Near alpha=1, interpolate between the band edges in probability space.
+    # Near alpha=1, the unsafe density is evaluated at the upper band edge.
     near = jnp.abs(alpha - 1) < _LOG_PROB_HOLE_RADIUS
     log_prob_hi = _unsafe_alpha_log_prob(
         jnp.where(near, 1 + _LOG_PROB_HOLE_RADIUS, alpha), beta, x
     )
-
-    def interpolate(log_prob_hi: Array) -> Array:
-        log_prob_lo = _unsafe_alpha_log_prob(
-            jnp.where(near, 1 - _LOG_PROB_HOLE_RADIUS, alpha), beta, x
-        )
-        weight = jnp.where(near, (alpha - 1) / (2 * _LOG_PROB_HOLE_RADIUS) + 0.5, 0.5)
-        interpolated = jnp.logaddexp(
-            log_prob_hi + jnp.log(weight), log_prob_lo + jnp.log1p(-weight)
-        )
-        return jnp.where(near, interpolated, log_prob_hi)
-
     # Only pay for the second quadrature when some alpha is inside the band.
-    return lax.cond(jnp.any(near), interpolate, lambda lp: lp, log_prob_hi)
+    operands = (log_prob_hi, near, alpha, beta, x)
+    return lax.cond(jnp.any(near), _interpolate_near_one, _keep_upper_edge, *operands)
 
 
 class Stable(Distribution):

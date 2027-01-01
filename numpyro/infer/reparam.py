@@ -846,12 +846,13 @@ class StableReparam(Reparam):
         t_scale = skew_abs ** (1 / a)
         s_scale = (1 - skew_abs) ** (1 / a)
 
-        # The S0 shift multiplies a root by an asymptote at stability=1.
+        # The S0 shift multiplies a root by an asymptote at stability=1, so it
+        # is interpolated across the band that Pyro uses.
         def unsafe_shift(stability):
             root = jnp.sign(fn.skew) * skew_abs ** (1 / stability) - fn.skew
             return root * _tan_half_pi(stability)
 
-        shift = _interpolate_hole(unsafe_shift, a, 0.005)
+        shift = _interpolate_hole(unsafe_shift, a, radius=0.005)
         loc = fn.loc + fn.scale * (jnp.sign(fn.skew) * t_scale * t + shift)
         scale = fn.scale * s_scale * jnp.sqrt(2 * mixing)
         scale = jnp.maximum(scale, jnp.finfo(jnp.result_type(scale)).tiny)
