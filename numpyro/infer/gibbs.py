@@ -8,7 +8,6 @@ and the pure helpers they share with the HMC-within-Gibbs kernels
 (:mod:`numpyro.infer.hmc_gibbs`, :mod:`numpyro.infer.mixed_hmc`).
 """
 
-from collections import OrderedDict
 from collections.abc import Callable, Sequence
 import copy
 from functools import partial, reduce
@@ -38,9 +37,8 @@ from numpyro.infer.initialization import init_to_sample
 from numpyro.infer.mcmc import MCMCKernel
 from numpyro.infer.util import (
     _prepare_model_for_potential,
-    _transforms_from_trace,
+    constrain_fn,
     potential_energy,
-    transform_fn,
 )
 from numpyro.ops.provenance import eval_provenance
 from numpyro.util import cond, fori_loop, identity, is_prng_key
@@ -396,8 +394,9 @@ class Gibbs(MCMCKernel):
     latent is left to an HMC block; blocks are disjoint and non-empty; no site is already
     conditioned by an enclosing composite; `init_params` keys lie in the union (unconstrained
     values for HMC blocks, constrained values otherwise); the model has no subsample plates
-    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); HMC, `DiscreteGibbs` and `MixedHMC`
-    blocks have no value-dependent supports.
+    (use :class:`~numpyro.infer.hmc_gibbs.HMCECS`); the discrete sites of `DiscreteGibbs` and
+    `MixedHMC` blocks have no value-dependent supports; the supports of the continuous sites
+    of HMC and `MixedHMC` blocks do not depend on sites of other blocks.
 
     .. note:: Each HMC block adapts its step size and mass matrix on its own conditional, so
         blocks should leave `find_heuristic_step_size=False` (the heuristic binds the potential
@@ -564,15 +563,6 @@ class Gibbs(MCMCKernel):
                     )
         return resolved
 
-    @staticmethod
-    def _block_trace(model_trace: Any, names: Sequence[str]) -> Any:
-        """The trace restricted to the block's sample sites (other site types are kept)."""
-        return OrderedDict(
-            (name, site)
-            for name, site in model_trace.items()
-            if site["type"] != "sample" or name in names
-        )
-
     def _split_init_params(
         self, init_params: SiteValues | None
     ) -> tuple[SiteValues | None, ...]:
@@ -622,17 +612,15 @@ class Gibbs(MCMCKernel):
             name: model_trace[name]["value"] for names in self._sites for name in names
         }
         for kernel, names, params in zip(self._kernels, self._sites, block_init_params):
-            if isinstance(kernel, HMC):
-                transforms = _transforms_from_trace(
-                    self._block_trace(model_trace, names), raise_warnings=False
-                )
-                if transforms.dynamic_support:
-                    raise ValueError(
-                        f"The supports of sites {list(names)} depend on other sites; "
-                        "Gibbs does not support value-dependent supports across blocks."
+            if params and isinstance(kernel, HMC):
+                others = {k: v for k, v in constrained.items() if k not in params}
+                kwargs_i = with_conditioning(model_kwargs, others)
+                with seed(rng_seed=0):  # enumerated sites are drawn and ignored
+                    constrained.update(
+                        constrain_fn(
+                            conditioned(self._model), model_args, kwargs_i, params
+                        )
                     )
-                if params:
-                    constrained.update(transform_fn(transforms.inv_transforms, params))
             elif params:
                 constrained.update(params)
 
@@ -648,6 +636,20 @@ class Gibbs(MCMCKernel):
             state_i = kernel.init(key_i, num_warmup, params, model_args, kwargs_i)
             block_states.append(state_i)
             z_i = getattr(state_i, kernel.sample_field)
+            # the sweep constrains a block without the values of its siblings; checked for
+            # every kernel because composite blocks (MixedHMC, nested Gibbs) replay too
+            deps = eval_provenance(
+                lambda values: kernel.get_constrain_fn(
+                    model_args, with_conditioning(model_kwargs, values)
+                )(z_i),
+                values=kwargs_i[GIBBS_SITES_KWARG],
+            )
+            dynamic = [k for k in names if deps[k]]
+            if dynamic:
+                raise ValueError(
+                    f"The supports of sites {dynamic} depend on sites of other blocks; "
+                    "Gibbs does not support value-dependent supports across blocks."
+                )
             constrained_i = kernel.get_constrain_fn(model_args, kwargs_i)(z_i)
             constrained.update({k: constrained_i[k] for k in names})
 
@@ -683,17 +685,21 @@ class Gibbs(MCMCKernel):
             getattr(block_state, kernel.sample_field)
             for kernel, block_state in zip(self._kernels, block_states)
         ]
-        # constrained values of each block's own sites, for conditioning its siblings
-        constrained = [
-            {
-                k: v
-                for k, v in kernel.get_constrain_fn(model_args, model_kwargs)(
-                    z_i
-                ).items()
-                if k in names
-            }
-            for kernel, names, z_i in zip(self._kernels, self._sites, z_blocks)
-        ]
+        # constrained values of each block's own sites, for conditioning its siblings; a
+        # block that replays the model draws its siblings, which `init` checked it ignores
+        # shortcut: a sibling without a `sample` method (ImproperUniform) fails in that
+        # replay, draw it with `init_to_sample` if that comes up
+        with seed(rng_seed=0):
+            constrained = [
+                {
+                    k: v
+                    for k, v in kernel.get_constrain_fn(model_args, model_kwargs)(
+                        z_i
+                    ).items()
+                    if k in names
+                }
+                for kernel, names, z_i in zip(self._kernels, self._sites, z_blocks)
+            ]
 
         def kwargs_for(i: int) -> ModelKwargs:
             siblings = {}
@@ -778,16 +784,18 @@ class Gibbs(MCMCKernel):
         model_args: ModelArgs,
         model_kwargs: ModelKwargs | None,
     ) -> ConstrainFn:
-        """Constrain each block's sites with the block's own constrain function (no replay)."""
+        """Constrain each block's sites with the block's own constrain function."""
         if not self._sites:
             return identity
 
         def fn(z: SiteValues) -> SiteValues:
             out = {}
-            for kernel, names in zip(self._kernels, self._sites):
-                z_i = {k: z[k] for k in names}
-                constrained_i = kernel.get_constrain_fn(model_args, model_kwargs)(z_i)
-                out.update({k: constrained_i[k] for k in names})
+            # seeded for the same reason as in `_sample_one`
+            with seed(rng_seed=0):
+                for kernel, names in zip(self._kernels, self._sites):
+                    z_i = {k: z[k] for k in names}
+                    constrain = kernel.get_constrain_fn(model_args, model_kwargs)
+                    out.update({k: v for k, v in constrain(z_i).items() if k in names})
             return out
 
         return fn
