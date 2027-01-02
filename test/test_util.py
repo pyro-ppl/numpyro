@@ -568,6 +568,3 @@ def test_parallel_map():
     del y
     gc.collect()
     assert ref() is None
-
-    with pytest.raises(AssertionError):
-        parallel_map(lambda x: x, np.zeros(n + 1))

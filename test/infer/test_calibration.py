@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+import jax
 from jax import random
 
 import numpyro
@@ -616,3 +617,26 @@ def test_parallel_fallback():
             chain_method="parallel",
         )
     assert result.ranks["loc"].shape == (5,)
+
+
+def test_parallel_matches_sequential():
+    if jax.device_count() == 1:
+        pytest.skip("parallel simulations require device_count greater than 1.")
+
+    def run(chain_method):
+        return vsbc_diagnostic(
+            random.key(0),
+            _normal_model,
+            AutoNormal(_normal_model),
+            numpyro.optim.Adam(0.01),
+            Trace_ELBO(),
+            observed_sites=["obs"],
+            num_simulations=2,
+            num_svi_steps=100,
+            num_samples=50,
+            chain_method=chain_method,
+        )
+
+    np.testing.assert_array_equal(
+        run("parallel").ranks["loc"], run("sequential").ranks["loc"]
+    )

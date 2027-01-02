@@ -1699,3 +1699,34 @@ def test_parallel_chain_args_are_freed(progress_bar):
     del mcmc
     gc.collect()
     assert ref() is None
+
+
+def test_parallel_chain_mismatched_init_params():
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def model():
+        numpyro.sample("a", dist.Normal(0, 1))
+        numpyro.sample("b", dist.Normal(0, 1))
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, num_chains=2)
+    init_params = {"a": np.zeros(2), "b": np.arange(4.0)}
+    with pytest.raises(ValueError, match="squeeze"):
+        mcmc.run(random.key(0), init_params=init_params)
+
+
+def test_parallel_chain_under_vmap():
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def run(key):
+        kernel = NUTS(lambda: numpyro.sample("x", dist.Normal(0, 1)))
+        mcmc = MCMC(
+            kernel, num_warmup=5, num_samples=5, num_chains=2, progress_bar=False
+        )
+        mcmc.run(key)
+        return mcmc.get_samples()["x"]
+
+    # The batch size must not be a multiple of the number of chains.
+    keys = random.split(random.key(1), 3)
+    assert_allclose(vmap(run)(keys), jnp.stack([run(k) for k in keys]), rtol=1e-4)

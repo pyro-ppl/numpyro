@@ -519,19 +519,22 @@ def parallel_map(fn: Callable, xs: Any) -> Any:
     :returns: output of `fn`, stacked along the leading axis.
     """
     size = jnp.shape(jax.tree.leaves(xs)[0])[0]
-    assert size <= jax.local_device_count()
-    mesh = Mesh(np.array(jax.local_devices()[:size]), ("i",))
-    spec = PartitionSpec("i")
+    mesh = Mesh(np.array(jax.local_devices()[:size]), ("_parallel_map",))
+    spec = PartitionSpec("_parallel_map")
 
     def body(xs):
-        ys = fn(jax.tree.map(lambda x: x[0], xs))
+        # Unlike `x[0]`, `squeeze` fails if a device gets more than one slice.
+        ys = fn(jax.tree.map(lambda x: jnp.squeeze(x, 0), xs))
         return jax.tree.map(lambda y: jnp.expand_dims(y, 0), ys)
 
     # As in `pmap`, `fn` need not annotate which values vary across devices.
     mapped = jax.shard_map(
         body, mesh=mesh, in_specs=spec, out_specs=spec, check_vma=False
     )
-    return jit(mapped)(jax.device_put(xs, NamedSharding(mesh, spec)))
+    # Under an eager `vmap`, `device_put` would shard the batch axis instead.
+    if not _is_under_jax_transform():
+        xs = jax.device_put(xs, NamedSharding(mesh, spec))
+    return jit(mapped)(xs)
 
 
 def soft_vmap(

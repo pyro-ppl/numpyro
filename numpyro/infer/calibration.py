@@ -347,7 +347,7 @@ def vsbc_diagnostic(
         Because it is executed inside the mapped simulation loop, this
         callback should be a pure structural rewrite that is compatible
         with JAX transformations such as ``lax.map``, ``vmap``, and
-        ``pmap``. If observed data is already bound in ``args`` or
+        ``shard_map``. If observed data is already bound in ``args`` or
         ``kwargs``, the same callback is also used to clear those values
         during discovery and prior-predictive simulation.
     :param int num_simulations: number of prior predictive simulations (M
