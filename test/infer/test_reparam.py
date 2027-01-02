@@ -9,7 +9,8 @@ from numpy.testing import assert_allclose
 import pytest
 from scipy.stats import t as student_t
 
-from jax import jacobian, jit, lax, random
+from jax import jacfwd, jacobian, jit, lax, random
+from jax.flatten_util import ravel_pytree
 import jax.numpy as jnp
 
 import numpyro
@@ -19,8 +20,9 @@ from numpyro.distributions.hmm import GaussianHMM, IndependentHMM, LinearHMM
 from numpyro.distributions.transforms import AffineTransform, ExpTransform
 import numpyro.handlers as handlers
 from numpyro.infer import MCMC, NUTS, SVI, Trace_ELBO
-from numpyro.infer.autoguide import AutoDiagonalNormal, AutoIAFNormal
+from numpyro.infer.autoguide import AutoDiagonalNormal, AutoIAFNormal, AutoStructured
 from numpyro.infer.reparam import (
+    AutoReparam,
     CircularReparam,
     DiscreteCosineReparam,
     ExplicitReparam,
@@ -29,10 +31,12 @@ from numpyro.infer.reparam import (
     LocScaleReparam,
     NeuTraReparam,
     ProjectedNormalReparam,
+    SplitReparam,
+    StructuredReparam,
     StudentTReparam,
     TransformReparam,
 )
-from numpyro.infer.util import initialize_model, log_density
+from numpyro.infer.util import initialize_model, log_density, potential_energy
 from numpyro.optim import Adam
 
 
@@ -1051,3 +1055,131 @@ def test_is_gaussian_noise():
     )
     assert not is_gaussian_noise(dist.StudentT(3.0, jnp.zeros(2), 1.0).to_event(1))
     assert not is_gaussian_noise(dist.Normal(jnp.zeros((2, 2)), 1.0).to_event(2))
+
+
+@pytest.mark.parametrize(
+    "make_dist, expected",
+    [
+        (lambda mu: dist.Normal(mu, 1.0), {"x": LocScaleReparam}),
+        (lambda mu: dist.StudentT(3.0, mu, 1.0), {"x": LocScaleReparam}),
+        (
+            lambda mu: dist.LogNormal(mu, 1.0),
+            {"x": TransformReparam, "x_base": LocScaleReparam},
+        ),
+        (
+            lambda mu: dist.ProjectedNormal(jnp.stack([mu, 1.0])),
+            {"x": ProjectedNormalReparam},
+        ),
+        (lambda mu: dist.Gamma(jnp.exp(mu), 1.0), {"x": type(None)}),
+        (lambda mu: dist.Levy(mu, 1.0), {"x": type(None)}),
+        (lambda mu: dist.Normal(mu, 1.0).mask(False), {"x": type(None)}),
+    ],
+)
+def test_auto_reparam_config(make_dist, expected):
+    def model(y=None):
+        mu = numpyro.sample("mu", dist.Normal(0, 1))
+        with numpyro.plate("N", 3):
+            numpyro.sample("x", make_dist(mu))
+        return numpyro.sample("y", dist.Normal(mu, 1), obs=y)
+
+    auto = AutoReparam()
+    model = handlers.seed(auto(model), 0)
+    model()  # y is latent, e.g. in a prior predictive check
+    assert model(y=1.0) == 1.0  # y is observed and unchanged, e.g. in a later fit
+    for name, reparam_type in {"y": LocScaleReparam, **expected}.items():
+        assert type(auto.config[name]) is reparam_type
+
+
+@pytest.mark.parametrize(
+    "make_dist",
+    [
+        partial(dist.StudentT, 4.0),
+        dist.Gumbel,
+        dist.SoftLaplace,
+        lambda loc, scale: dist.AsymmetricLaplace(loc, scale, 2.0),
+        lambda loc, scale: dist.AsymmetricLaplaceQuantile(loc, scale, 0.3),
+        dist.LogNormal,
+    ],
+)
+def test_auto_reparam_prior(make_dist):
+    def model():
+        with numpyro.plate("N", 20000):
+            return numpyro.sample("x", make_dist(jnp.array(0.5), jnp.array(2.0)))
+
+    prior = handlers.seed(model, 0)()
+    auto = AutoReparam(centered=0.0)
+    actual = handlers.seed(auto(model), 1)()
+    assert type(auto.config.get("x_base", auto.config["x"])) is LocScaleReparam
+    q = [0.25, 0.5, 0.75]
+    assert_allclose(np.quantile(actual, q), np.quantile(prior, q), rtol=0.1, atol=0.1)
+
+
+@pytest.mark.parametrize(
+    "event_shape, sections, dim",
+    [
+        ((6,), [2, 1, 3], -1),
+        ((2, 5), [2, 3], -1),
+        ((4, 2), [1, 3], -2),
+        ((2, 3, 1), [1, 2], -2),
+    ],
+)
+@pytest.mark.parametrize("batch_shape", [(), (3,)], ids=str)
+def test_split_potential_energy(batch_shape, event_shape, sections, dim):
+    loc = np.random.uniform(-1.0, 1.0, batch_shape + event_shape)
+    fn = dist.LogNormal(loc, 1.5).to_event(len(event_shape))
+
+    def model():
+        with numpyro.plate_stack("plates", batch_shape):
+            numpyro.sample("x", fn)
+
+    # Compare in unconstrained space, which also checks the support of the parts.
+    log_x = jnp.log(fn.sample(random.key(0)))
+    expected = potential_energy(model, (), {}, {"x": log_x})
+    parts = jnp.split(log_x, np.cumsum(sections)[:-1], axis=dim)
+    reparam_model = handlers.reparam(model, {"x": SplitReparam(sections, dim)})
+    params = {f"x_split_{i}": part for i, part in enumerate(parts)}
+    actual = potential_energy(reparam_model, (), {}, params)
+    assert_allclose(actual, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "make_dist, sections, dim",
+    [
+        (lambda: dist.Dirichlet(jnp.ones(4)), [2, 2], -1),
+        (lambda: dist.Normal(0, 1).expand([4]).to_event(1), [2, 3], -1),
+        (lambda: dist.Normal(0, 1).expand([4]).to_event(1), [2, 2], -2),
+        (lambda: dist.Uniform(jnp.zeros(4), jnp.ones(4)).to_event(1), [2, 2], -1),
+    ],
+)
+def test_split_invalid(make_dist, sections, dim):
+    with pytest.raises(ValueError):
+        SplitReparam(sections, dim)("x", make_dist(), None)
+
+
+def unplated_funnel(dim):
+    y = numpyro.sample("y", dist.Normal(0, 3))
+    numpyro.sample("x", dist.LogNormal(0, jnp.exp(y / 2)), sample_shape=(dim,))
+
+
+@pytest.mark.parametrize("model", [neals_funnel, plated_first_site, unplated_funnel])
+@pytest.mark.parametrize("conditionals", ["normal", "mvn", {"x": "mvn", "y": "delta"}])
+def test_structured_log_joint(model, conditionals):
+    guide = AutoStructured(model, conditionals=conditionals)
+    svi = SVI(model, guide, Adam(0.1), Trace_ELBO())
+    # A few large steps move the params (e.g. dependency weights) away from init.
+    params = svi.run(random.key(0), 20, 3, progress_bar=False).params
+    reparam_model = StructuredReparam(guide, params).reparam(model)
+    trace = handlers.trace(handlers.seed(reparam_model, 2)).get_trace(3)
+    aux = {k: site["value"] for k, site in trace.items() if k.endswith("_aux")}
+    actual, _ = log_density(reparam_model, (3,), {}, aux)
+
+    # Jacobian of the map from auxiliary variables to non-delta latents.
+    aux_flat, unravel = ravel_pytree(aux)
+
+    def aux_to_latents(aux_flat):
+        _, tr = log_density(reparam_model, (3,), {}, unravel(aux_flat))
+        return ravel_pytree({k[:-4]: tr[k[:-4]]["value"] for k in aux})[0]
+
+    _, log_abs_det = jnp.linalg.slogdet(jacfwd(aux_to_latents)(aux_flat))
+    expected, _ = log_density(model, (3,), {}, {k: trace[k]["value"] for k in "xy"})
+    assert_allclose(actual, expected + log_abs_det, rtol=1e-5)

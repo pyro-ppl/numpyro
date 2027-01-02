@@ -114,3 +114,29 @@ Linear Hidden Markov Models
     :show-inheritance:
     :member-order: bysource
     :special-members: __call__
+
+Splitting
+---------
+.. autoclass:: numpyro.infer.reparam.SplitReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+    :special-members: __call__
+
+Structured Preconditioning
+--------------------------
+.. autoclass:: numpyro.infer.reparam.StructuredReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+    :special-members: __call__
+
+Automatic Strategy
+------------------
+.. autoclass:: numpyro.infer.reparam.AutoReparam
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
