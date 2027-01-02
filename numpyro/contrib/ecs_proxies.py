@@ -23,9 +23,9 @@ TaylorOneProxyState = namedtuple(
 def perturbed_method(subsample_plate_sizes, proxy_fn):
     def estimator(likelihoods, params, gibbs_state):
         subsample_log_liks = defaultdict(float)
-        for fn, value, name, subsample_dim in likelihoods.values():
+        for fn, value, name, subsample_dim, scale in likelihoods.values():
             subsample_log_liks[name] += _sum_all_except_at_dim(
-                fn.log_prob(value), subsample_dim
+                scale * fn.log_prob(value), subsample_dim
             )
 
         log_lik_sum = 0.0
@@ -151,14 +151,15 @@ def taylor_proxy(reference_params, degree):
             log_lik = {}
             for site in tr.values():
                 if site["type"] == "sample" and site["is_observed"]:
+                    # the scale set by `handlers.scale`, without the subsampling factor
+                    scale = site.get("plate_to_scale", {}).get(None, 1.0)
                     for frame in site["cond_indep_stack"]:
-                        if frame.name in log_lik:
-                            log_lik[frame.name] += _sum_all_except_at_dim(
-                                site["fn"].log_prob(site["value"]), frame.dim
+                        if frame.name in subsample_indices:
+                            site_log_lik = _sum_all_except_at_dim(
+                                scale * site["fn"].log_prob(site["value"]), frame.dim
                             )
-                        elif frame.name in subsample_indices:
-                            log_lik[frame.name] = _sum_all_except_at_dim(
-                                site["fn"].log_prob(site["value"]), frame.dim
+                            log_lik[frame.name] = (
+                                log_lik.get(frame.name, 0.0) + site_log_lik
                             )
             return log_lik
 

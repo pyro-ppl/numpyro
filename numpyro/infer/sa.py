@@ -149,6 +149,10 @@ def _sa(potential_fn=None, potential_fn_gen=None):
         )
         # compute potential energies
         pes = lax.map(lambda z: pe_fn(unravel_fn(z)), zs)
+        # if every point has zero density, SA cannot find the support: keep `init_params`
+        none_valid = ~(pes < jnp.inf).any()
+        zs = zs.at[0].set(jnp.where(none_valid, z_flat, zs[0]))
+        pes = pes.at[0].set(jnp.where(none_valid, pe_fn(init_params), pes[0]))
         if dense_mass:
             cov = jnp.cov(zs, rowvar=False, bias=True)
             if cov.shape == ():  # JAX returns scalar for 1D input
@@ -219,6 +223,12 @@ def _sa(potential_fn=None, potential_fn_gen=None):
             log_weights_ = dist.Normal(locs_, scales_).log_prob(zs_).sum(-1) + pes_
         # mask invalid values (nan, +inf) by -inf
         log_weights_ = jnp.where(jnp.isfinite(log_weights_), log_weights_, -jnp.inf)
+        # a point of zero target density (potential energy nan or +inf) has an
+        # infinite deletion weight: delete one such point, chosen uniformly
+        zero_density = jnp.isnan(pes_) | (pes_ == jnp.inf)
+        log_weights_ = jnp.where(
+            zero_density.any(), jnp.where(zero_density, 0.0, -jnp.inf), log_weights_
+        )
         # get rejecting index
         j = random.categorical(rng_key_reject, log_weights_)
         zs = _numpy_delete(zs_, j)

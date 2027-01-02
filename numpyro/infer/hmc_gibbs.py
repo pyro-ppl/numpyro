@@ -564,10 +564,11 @@ class HMCECS(MCMCKernel):
 class estimate_likelihood(numpyro.primitives.Messenger):
     """
     Handler that replaces the subsampled likelihood of a model by a bias-corrected estimate.
-    `method` accepts the likelihood tuples `(fn, value, subsample_name, subsample_dim)`, the
-    current unconstrained parameters and the proxy state (`gibbs_state`) and returns the log
-    of the estimated likelihood. Both `method` and `gibbs_state` can be set after
-    construction; the handler is inert while `method` is `None`.
+    `method` accepts the likelihood tuples `(fn, value, subsample_name, subsample_dim, scale)`,
+    the current unconstrained parameters and the proxy state (`gibbs_state`) and returns the
+    log of the estimated likelihood. Here `scale` is the scale set by `handlers.scale` (1.0 if
+    there is none), excluding the scaling due to subsampling. Both `method` and `gibbs_state`
+    can be set after construction; the handler is inert while `method` is `None`.
     """
 
     def __init__(
@@ -631,6 +632,8 @@ class estimate_likelihood(numpyro.primitives.Messenger):
                         msg["value"],
                         frame.name,
                         frame.dim,
+                        # the scale set by `handlers.scale`, without the subsampling factor
+                        msg.get("plate_to_scale", {}).get(None, 1.0),
                     )
                     # mask the current likelihood
                     msg["fn"] = msg["fn"].mask(False)
