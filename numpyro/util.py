@@ -220,10 +220,21 @@ def _is_under_jax_transform():
     return not trace_state_clean()
 
 
-def cached_by(outer_fn, *keys):
-    # Restrict cache size to prevent ref cycles.
-    max_size = 8
-    outer_fn._cache = getattr(outer_fn, "_cache", OrderedDict())
+class _FunctionCache(OrderedDict):
+    # Pickles as empty: the compiled functions cannot be pickled with their owner.
+    def __reduce__(self):
+        return _FunctionCache, ()
+
+
+def cached_by(owner_fn, *keys):
+    """
+    Cache the decorated function in the `__dict__` of `owner_fn`, so that it is freed
+    together with `owner_fn`. A global cache would keep everything they close over alive.
+    The cache of a bound method lives on the function of its class, and is not freed.
+    """
+    max_size = 16  # `fori_collect` uses two entries per `transform`
+    # `functools.wraps` copies `__dict__`, so a wrapper can share the cache of `owner_fn`.
+    keys = (owner_fn, *keys)
 
     def _wrapped(fn):
         # Skip caching when inside a JAX tracing context to avoid
@@ -231,7 +242,10 @@ def cached_by(outer_fn, *keys):
         if _is_under_jax_transform():
             return fn
 
-        fn_cache = outer_fn._cache
+        try:
+            fn_cache = owner_fn.__dict__.setdefault("_numpyro_cache", _FunctionCache())
+        except AttributeError:  # e.g. builtins have no (writable) `__dict__`
+            return fn
         hashkeys = (*keys, fn.__name__)
         if hashkeys in fn_cache:
             fn = fn_cache[hashkeys]
@@ -408,8 +422,8 @@ def fori_collect(
         else:
             progress_rate = 1
 
-    # Cache the jitted callable itself so the outer loop can reuse its compilation.
-    @cached_by(fori_collect, body_fun, transform, _DISABLE_CONTROL_FLOW_PRIM)
+    # Cache the jitted callables themselves so that later calls can reuse their compilation.
+    @cached_by(body_fun, transform, _DISABLE_CONTROL_FLOW_PRIM)
     @partial(maybe_jit, donate_argnums=2)
     def _body_fn(i, val, collection, start_idx, thinning):
         val = body_fun(val)
@@ -435,11 +449,18 @@ def fori_collect(
     )
 
     if not progbar:
-        last_val, collection, _, _ = maybe_jit(
-            _fori_collect_loop,
-            static_argnums=(0, 1),
-            donate_argnums=3,
-        )(_body_fn, upper, init_val, collection, start_idx, thinning)
+        # `_body_fn` is not a static argument: JAX's cache would keep it, and the data it
+        # closes over, alive. That cache holds the jitted function itself only weakly.
+        @cached_by(body_fun, transform, _DISABLE_CONTROL_FLOW_PRIM)
+        @partial(maybe_jit, static_argnums=0, donate_argnums=2)
+        def _loop_fn(upper, init_val, collection, start_idx, thinning):
+            return _fori_collect_loop(
+                _body_fn, upper, init_val, collection, start_idx, thinning
+            )
+
+        last_val, collection, _, _ = _loop_fn(
+            upper, init_val, collection, start_idx, thinning
+        )
 
     elif num_chains > 1:
         progress_bar_fori_loop = progress_bar_factory(upper, num_chains, progress_rate)
