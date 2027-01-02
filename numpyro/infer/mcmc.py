@@ -15,7 +15,7 @@ import weakref
 import numpy as np
 
 import jax
-from jax import device_get, jit, lax, local_device_count, pmap, random, vmap
+from jax import device_get, jit, lax, local_device_count, random, vmap
 import jax.numpy as jnp
 
 from numpyro._typing import ModelArgs, ModelKwargs, StateT
@@ -28,6 +28,7 @@ from numpyro.util import (
     identity,
     is_prng_key,
     nested_attrgetter,
+    parallel_map,
 )
 
 __all__ = [
@@ -357,7 +358,7 @@ class MCMC(object):
         retained. For example if thinning is 2 then every other sample is retained.
         Defaults to 1, i.e. no thinning.
     :param int num_chains: Number of MCMC chains to run. By default, chains will be
-        run in parallel using :func:`jax.pmap`. If there are not enough devices
+        run in parallel using :func:`jax.shard_map`. If there are not enough devices
         available, chains will be run in sequence.
     :param postprocess_fn: Post-processing callable - used to convert a collection of unconstrained
         sample values returned from the sampler to constrained values that lie within the support
@@ -856,7 +857,7 @@ class MCMC(object):
             if self.chain_method == "sequential":
                 states, last_state = _laxmap(partial_map_fn, map_args)
             elif self.chain_method == "parallel":
-                states, last_state = pmap(partial_map_fn)(map_args)
+                states, last_state = parallel_map(partial_map_fn, map_args)
             elif not isinstance(self.chain_method, str):
                 states, last_state = self.chain_method(partial_map_fn)(map_args)
             else:

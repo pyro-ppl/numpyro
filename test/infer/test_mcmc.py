@@ -1682,3 +1682,52 @@ def test_recently_used_args_stay_cached():
     assert first in mcmc._cache
     assert len(mcmc._cache) == 8
     assert not mcmc._init_state_cache  # its keys may be reused after an eviction
+
+
+@pytest.mark.parametrize("progress_bar", [False, True])
+def test_parallel_chain_args_are_freed(progress_bar):
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, num_chains=2)
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
+    mcmc.run(random.key(0), np.zeros(2, dtype=np.float32))
+    ref = weakref.ref(mcmc._args[0])
+    del mcmc
+    gc.collect()
+    assert ref() is None
+
+
+def test_parallel_chain_mismatched_init_params():
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def model():
+        numpyro.sample("a", dist.Normal(0, 1))
+        numpyro.sample("b", dist.Normal(0, 1))
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, num_chains=2)
+    init_params = {"a": np.zeros(2), "b": np.arange(4.0)}
+    with pytest.raises(ValueError, match="squeeze"):
+        mcmc.run(random.key(0), init_params=init_params)
+
+
+def test_parallel_chain_under_vmap():
+    if jax.device_count() == 1:
+        pytest.skip("parallel chains require device_count greater than 1.")
+
+    def run(key):
+        kernel = NUTS(lambda: numpyro.sample("x", dist.Normal(0, 1)))
+        mcmc = MCMC(
+            kernel, num_warmup=5, num_samples=5, num_chains=2, progress_bar=False
+        )
+        mcmc.run(key)
+        return mcmc.get_samples()["x"]
+
+    # The batch size must not be a multiple of the number of chains.
+    keys = random.split(random.key(1), 3)
+    assert_allclose(vmap(run)(keys), jnp.stack([run(k) for k in keys]), rtol=1e-4)
