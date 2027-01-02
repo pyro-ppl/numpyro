@@ -3,6 +3,8 @@
 
 import functools
 from functools import partial
+import operator
+import pickle
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -162,6 +164,29 @@ def test_fori_collect_no_recompilation(fori_collect_traces):
 
     assert_allclose(result1, np.arange(1, 11).reshape(-1, 1))
     assert_allclose(result2, np.arange(6, 16).reshape(-1, 1))
+
+
+def test_fori_collect_many_transforms_no_recompilation(fori_collect_traces):
+    def f(x):
+        return x + 1
+
+    transforms = [partial(jnp.multiply, i) for i in range(8)]
+    for _ in range(2):
+        for i, transform in enumerate(transforms):
+            out = fori_collect(
+                0, 2, f, jnp.array(0.0), transform=transform, progbar=False
+            )
+            assert_allclose(out, [i, 2 * i])
+    assert len(fori_collect_traces) == len(transforms)
+
+
+@pytest.mark.parametrize("progbar", [False, True])
+def test_fori_collect_body_can_be_pickled(progbar):
+    f = partial(operator.add, 1.0)
+    for _ in range(2):
+        out = fori_collect(0, 2, f, jnp.array(0.0), progbar=progbar)
+        assert_allclose(out, [1, 2])
+        f = pickle.loads(pickle.dumps(f))
 
 
 def test_fori_collect_wrapped_body_does_not_share_cache():
