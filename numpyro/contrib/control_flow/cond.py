@@ -33,6 +33,7 @@ def wrap_fn(fn, substitute_stack):
 
         with handlers.block():
             seeded_fn = handlers.seed(fn, rng_key) if rng_key is not None else fn
+            scopes = []
             for subs_type, subs_map in substitute_stack:
                 subs_fn = partial(_subs_wrapper, subs_map)
                 if subs_type == "condition":
@@ -41,10 +42,16 @@ def wrap_fn(fn, substitute_stack):
                     seeded_fn = handlers.substitute(seeded_fn, substitute_fn=subs_fn)
                 elif subs_type == "replay":
                     seeded_fn = handlers.replay(seeded_fn, trace=subs_map)
+                elif subs_type == "scope":
+                    seeded_fn = subs_map._wrap(seeded_fn)
+                    scopes.append(subs_map)
                 else:
                     raise NotImplementedError(
                         f"Unsupported substitute_stack entry: {subs_type}"
                     )
+
+            if scopes:
+                seeded_fn = handlers._ControlFlowUnscope(seeded_fn, scopes)
 
             with handlers.trace() as trace:
                 value = seeded_fn(operand)
