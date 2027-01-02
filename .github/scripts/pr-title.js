@@ -3,22 +3,22 @@
 
 // Parses pull request titles of the form `<type>(<scope>, ...): <title>`, with an
 // optional `[WIP] ` in front, into labels. Shared by pr-title-check.yml,
-// which stops CI on an invalid title, and pr-label-apply.yml, which labels the
+// which fails on an invalid title, and pr-label-apply.yml, which labels the
 // pull request.
 //
 // Run `node .github/scripts/pr-title.js` to check the examples at the bottom.
 
 // Add a line here to support another type.
 const TYPE_LABELS = new Map([
-  ['fix', ['bug']],
-  ['feat', ['enhancement']],
-  ['doc', ['documentation']],
-  ['docs', ['documentation']],
-  ['perf', ['performance']],
-  ['refactor', ['refactor']],
-  ['test', ['test']],
-  ['ci', ['ci', 'github_actions']],
-  ['chore', ['maintenance']],
+  ['fix', 'bug'],
+  ['feat', 'enhancement'],
+  ['doc', 'documentation'],
+  ['docs', 'documentation'],
+  ['perf', 'performance'],
+  ['refactor', 'refactor'],
+  ['test', 'test'],
+  ['ci', 'ci'],
+  ['chore', 'maintenance'],
 ]);
 
 // Submodules share the label of their package: `contrib.hsgp` is `contrib`.
@@ -48,7 +48,7 @@ function labelsForTitle(title) {
   const scopes = match[2] === undefined ? [] : match[2].split(',').map((s) => s.trim());
   if (!scopes.every((s) => SCOPE.test(s))) return null;
   const areas = scopes.map((s) => SCOPE_LABELS.get(s.split(/[./]/)[0])).filter(Boolean);
-  return [...new Set([...TYPE_LABELS.get(match[1]), ...areas])];
+  return [...new Set([TYPE_LABELS.get(match[1]), ...areas])];
 }
 
 module.exports = { labelsForTitle, INVALID_TITLE_LABEL, HELP };
@@ -58,7 +58,7 @@ if (require.main === module) {
   const examples = {
     'fix: a': ['bug'],
     'docs: a': ['documentation'],
-    'ci: a': ['ci', 'github_actions'],
+    'ci: a': ['ci'],
     'fix(gh-12312): a': ['bug'],
     'fix(util): a': ['bug'],
     'feat(infer): a': ['enhancement', 'inference'],

@@ -98,7 +98,7 @@ For relevant design questions to consider, see past [design documents](https://g
 
 Please read the [pull request policy](#pull-request-policy) first. Recurrent contributors should also open an issue for discussion before submitting a larger change.
 
-The PR title must follow the format `<type>(<scope>, ...): <title>`, for example `fix(gh-123, distributions): correct the mean`. CI does not run until it does. See [Pull request titles](AGENTS.md#pull-request-titles) for the types and scopes.
+The PR title must follow the format `<type>(<scope>, ...): <title>`, for example `fix(gh-123, distributions): correct the mean`. See [Pull request titles](#pull-request-titles) for the types and scopes.
 
 In your PR, please include:
 - Changes made
@@ -110,3 +110,34 @@ If you add new files, please run `uv run make license` to automatically add copy
 
 For speculative changes meant for early-stage review, put `[WIP]` at the start of the PR's title, for example `[WIP] feat: add a sampler`.
 (One of the maintainers will add the `WIP` tag.)
+
+## Pull request titles
+
+PR titles must follow `<type>: <title>` or `<type>(<scope>, ...): <title>`:
+
+```text
+fix: resolve incorrect sampling behavior
+fix(gh-12312, distributions): resolve shape mismatch in log_prob
+[WIP] feat(infer, contrib.hsgp): support a new kernel
+```
+
+| Type | Use for | Labels added |
+|---|---|---|
+| `fix` | Bug fixes | `bug` |
+| `feat` | New features | `enhancement` |
+| `doc` or `docs` | Documentation | `documentation` |
+| `perf` | Performance | `performance` |
+| `refactor` | Restructuring without a behavior change | `refactor` |
+| `test` | Tests only | `test` |
+| `ci` | CI workflows | `ci` |
+| `chore` | Dependencies, releases and other maintenance | `maintenance` |
+
+- The type is lowercase, and a space follows the colon.
+- For work in progress, put `[WIP]` and a space in front of the type.
+- Scopes are optional and comma-separated. Each is an issue reference, written exactly as `gh-12312`, or a module such as `infer`, `util` or `contrib.hsgp`.
+- The scopes `distributions`, `infer` and `contrib` (and their submodules) also add the `distributions`, `inference` and `contrib` labels. Other scopes add no label.
+- An invalid title fails the PR Title Check and gets the `needs title fix` label. Editing the title to a valid one fixes both. The tests run either way.
+- Labels from an earlier valid title are not removed; remove them by hand if the type changes.
+- `regression` (worked in an earlier release) is always added by hand.
+
+To add a type or an area label, edit the maps in `.github/scripts/pr-title.js`, run `node .github/scripts/pr-title.js` to check them, and update the table above.

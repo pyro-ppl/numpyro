@@ -3,11 +3,10 @@
 #
 # Labels a pull request from its title, on behalf of pr-label-trigger.yml. The
 # title format and its labels are in .github/scripts/pr-title.js. A newly opened
-# pull request also gets the "awaiting review" label.
+# pull request also gets the "awaiting review" label and review requests.
 #
-# An invalid title gets the "needs title fix" label. Once the title is fixed,
-# this removes that label and re-runs the workflows that the title stopped. It
-# never removes any other label.
+# An invalid title gets the "needs title fix" label, which this removes once the
+# title is fixed. It never removes any other label.
 #
 # It holds a write token, so it must never execute anything out of the pull
 # request: it checks out the default branch, and only reads the title as text.
@@ -23,7 +22,6 @@ on:
     types: [completed]
 
 permissions:
-  actions: write
   contents: read
   pull-requests: write
 
@@ -46,12 +44,18 @@ jobs:
             const { labelsForTitle, INVALID_TITLE_LABEL } = require(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-title.js`);
             const run = context.payload.workflow_run;
-            // Same lookup as pr-triage-apply.yml: a fork's run does not list its PR.
+            const opened = run.display_title === "opened";
+            // A fork's pull_request run does not list its PR in
+            // run.pull_requests, so look it up by head owner and branch.
             const { data: pulls } = await github.rest.pulls.list({
               ...context.repo,
               state: "open",
               head: `${run.head_repository.owner.login}:${run.head_branch}`,
             });
+            // Prefer the PR at the commit the run saw, but fall back to any
+            // open PR from that branch: a first-time contributor's run waits
+            // for approval, and they may have pushed again in the meantime.
+            // Labels and review requests are still right for the new head.
             const pr = pulls.find((p) => p.head.sha === run.head_sha) ?? pulls[0];
             if (!pr) {
               core.info(
@@ -67,14 +71,11 @@ jobs:
               labels: [
                 ...(labels ?? [INVALID_TITLE_LABEL]),
                 // Not on edits, which would bring it back after a maintainer removed it.
-                ...(run.display_title === "opened" ? ["awaiting review"] : []),
+                ...(opened ? ["awaiting review"] : []),
               ],
             });
 
-            if (labels === null) {
-              return;
-            }
-            if (pr.labels.some(({ name }) => name === INVALID_TITLE_LABEL)) {
+            if (labels !== null && pr.labels.some(({ name }) => name === INVALID_TITLE_LABEL)) {
               await github.rest.issues.removeLabel({
                 ...context.repo,
                 issue_number: pr.number,
@@ -82,28 +83,12 @@ jobs:
               });
             }
 
-            const failed = await github.paginate(
-              github.rest.actions.listWorkflowRunsForRepo,
-              {
+            const reviewers = ["fehiepsi", "juanitorduz", "Qazalbash"]
+              .filter((reviewer) => reviewer !== pr.user.login);
+            if (opened && reviewers.length > 0) {
+              await github.rest.pulls.requestReviewers({
                 ...context.repo,
-                head_sha: pr.head.sha,
-                event: "pull_request",
-                status: "failure",
-                per_page: 100,
-              },
-            );
-            for (const { id, name } of failed) {
-              // Only what the title stopped. A fork's run that nobody approved
-              // also counts as failed once its PR closes, but it has no jobs.
-              const { data } = await github.rest.actions.listJobsForWorkflowRun({
-                ...context.repo,
-                run_id: id,
+                pull_number: pr.number,
+                reviewers,
               });
-              const stopped = data.jobs.some(
-                (job) => job.name.startsWith("pr-title") && job.conclusion === "failure");
-              if (!stopped) {
-                continue;
-              }
-              await github.rest.actions.reRunWorkflowFailedJobs({ ...context.repo, run_id: id });
-              core.info(`Re-running ${name}.`);
             }

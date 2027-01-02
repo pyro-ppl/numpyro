@@ -1,10 +1,13 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Signals that a pull request was opened or edited, so that pr-label-apply.yml
-# can label it from its title. See pr-triage-trigger.yml for why this takes two
-# workflows. It is separate from PR Triage because that one must not request
-# reviews again on every edit.
+# Signals that a pull request was opened or retitled, so that pr-label-apply.yml
+# can label it from its title and request reviewers.
+#
+# GitHub blocks pull_request_target on public repositories by default, and a
+# fork's pull_request run only gets a read-only token. So this run does nothing
+# itself: it holds no token, checks out nothing, and runs no code from the pull
+# request. The privileged work happens in the workflow_run that follows it.
 name: PR Label Trigger
 # pr-label-apply.yml reads this to tell an opened pull request from an edited one.
 run-name: ${{ github.event.action }}
@@ -17,6 +20,8 @@ permissions: {}
 
 jobs:
   signal:
+    # A description edit must not bring back a label that a maintainer removed.
+    if: github.event.action == 'opened' || github.event.changes.title
     runs-on: ubuntu-latest
     steps:
       # Nothing to do: finishing successfully is the signal.

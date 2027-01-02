@@ -2,42 +2,37 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Fails if the pull request title does not follow the format in
-# .github/scripts/pr-title.js. Workflows call this as a first job that the
-# others need, so that an invalid title stops them.
+# .github/scripts/pr-title.js. It is its own workflow so that an invalid title
+# does not hold back the tests, and so that fixing it does not run them again.
 name: PR Title Check
 
 on:
-  workflow_call:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      # The conditions are on the steps because a skipped job would also skip
-      # the jobs that need it, on pushes to master and manual runs.
       - name: Check out the title script
-        if: github.event_name == 'pull_request'
         uses: actions/checkout@v6
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      - name: Test the title script
+        run: node .github/scripts/pr-title.js
+
       - name: Check the title
-        if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
         with:
           script: |
             const { labelsForTitle, HELP } = require(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-title.js`);
-            // A re-run gets the original event, so ask for the current title.
-            const { data: pr } = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: context.issue.number,
-            });
-            if (labelsForTitle(pr.title) === null) {
-              core.setFailed(`Invalid pull request title "${pr.title}". ${HELP}`);
+            const { title } = context.payload.pull_request;
+            if (labelsForTitle(title) === null) {
+              core.setFailed(`Invalid pull request title "${title}". ${HELP}`);
             }
