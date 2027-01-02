@@ -1,22 +1,34 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+import math
+
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
+from scipy.special import logsumexp
 from scipy.stats import genpareto
 
+import jax
 from jax import random
 import jax.numpy as jnp
 
 import numpyro
 import numpyro.distributions as dist
-from numpyro.infer import SVI, Trace_ELBO, init_to_value
-from numpyro.infer.autoguide import AutoNormal
+from numpyro.infer import (
+    SVI,
+    PSISResult,
+    Trace_ELBO,
+    init_to_value,
+    psis_diagnostic,
+    psis_weights,
+)
+from numpyro.infer.autoguide import AutoLowRankMultivariateNormal, AutoNormal
 from numpyro.infer.importance import (
     _fit_generalized_pareto,
+    _gpd_icdf,
+    _psis_fit,
     _psis_khat,
-    psis_diagnostic,
 )
 
 # --- Model/guide helpers ---
@@ -184,14 +196,13 @@ def test_psis_diagnostic_batching_non_divisible():
 # --- Input validation tests ---
 
 
+@pytest.mark.parametrize("fn", [psis_diagnostic, psis_weights])
 @pytest.mark.parametrize("num_particles", [0, 1])
-def test_psis_diagnostic_rejects_num_particles_below_2(num_particles):
+def test_psis_diagnostic_rejects_num_particles_below_2(fn, num_particles):
     """num_particles < 2 should raise ValueError."""
     guide = normal_guide_factory(1, 0.5)
     with pytest.raises(ValueError, match="num_particles must be at least 2"):
-        psis_diagnostic(
-            random.key(0), {}, normal_model, guide, 1, num_particles=num_particles
-        )
+        fn(random.key(0), {}, normal_model, guide, 1, num_particles=num_particles)
 
 
 def test_psis_khat_float32_extreme_tail_matches_float64():
@@ -389,3 +400,287 @@ def test_fit_generalized_pareto_all_identical():
     k, sigma = _fit_generalized_pareto(np.ones(100))
     assert np.isfinite(k)
     assert np.isnan(sigma)
+
+
+# Reference sorted smoothed log-weight values (min, cutoff, first tail,
+# 5th-largest, max) matching ArviZ psislw / scipy genpareto.ppf on
+# _synthetic_log_weights(scale, n=50_000). scale=0.99 exercises max truncation.
+_PIPELINE_REFERENCE_PSIS_QUANTILES = {
+    0.5: (
+        -12.961937246955603,
+        -8.940835120760212,
+        -8.940232937390283,
+        -4.511870104175612,
+        -2.5177496727045474,
+    ),
+    0.7: (
+        -11.912474348637042,
+        -9.178124902824177,
+        -9.177715078920144,
+        -6.130389907319333,
+        -4.7353538458651485,
+    ),
+    0.9: (
+        -11.138808907579605,
+        -10.120129702276772,
+        -10.119976718759611,
+        -8.954264102941513,
+        -8.386642702799866,
+    ),
+    0.99: (
+        -10.850159552567053,
+        -10.743466309485333,
+        -10.743450233041568,
+        -10.618773745134034,
+        -10.555597371043007,
+    ),
+}
+
+
+class TestPsisWeights:
+    @pytest.mark.parametrize("k", [-0.4, 0.0, 1e-17, 0.5, 1.2])
+    @pytest.mark.parametrize("sigma", [0.3, 2.5])
+    def test_gpd_icdf_matches_scipy(self, k, sigma):
+        p = (np.arange(50) + 0.5) / 50.0
+        assert_allclose(
+            _gpd_icdf(p, k, sigma), genpareto.ppf(p, c=k, scale=sigma), atol=1e-12
+        )
+
+    @pytest.mark.parametrize("scale", [0.5, 0.7, 0.9, 0.99])
+    def test_psis_fit_matches_reference(self, scale):
+        lw = _synthetic_log_weights(scale=scale, n=50_000)
+        smoothed_lw, khat = _psis_fit(lw)
+
+        assert smoothed_lw.dtype == np.float64
+        assert smoothed_lw.shape == lw.shape
+        assert_allclose(khat, _PIPELINE_REFERENCE_KHAT[scale], atol=1e-10)
+        assert_allclose(logsumexp(smoothed_lw), 0.0, atol=1e-12)
+
+        order = np.argsort(lw)
+        slw = smoothed_lw[order]
+        assert np.all(np.diff(slw) >= 0)
+
+        M = math.ceil(min(0.2 * len(lw), 3 * math.sqrt(len(lw))))
+        observed = (slw[0], slw[-(M + 1)], slw[-M], slw[-5], slw[-1])
+        assert_allclose(observed, _PIPELINE_REFERENCE_PSIS_QUANTILES[scale], atol=1e-12)
+
+    def test_psis_fit_edge_cases(self):
+        for bad in (
+            np.array([0.0, np.nan, -1.0]),
+            np.array([0.0, np.inf, -1.0]),
+            np.array([-np.inf, -np.inf, -np.inf]),
+        ):
+            sm, k = _psis_fit(bad)
+            assert np.all(np.isnan(sm))
+            assert k == float("inf")
+
+        # Partial -inf (zero-weight particles outside support) still fits finite tail
+        finite = _synthetic_log_weights(scale=0.7, n=90).astype(np.float32)
+        partial = np.concatenate([np.full(10, -np.inf, dtype=np.float32), finite])
+        sm_inf, k_inf = _psis_fit(partial)
+        assert np.all(sm_inf[:10] == -np.inf)
+        assert np.isfinite(k_inf)
+        assert_allclose(logsumexp(sm_inf), 0.0, atol=1e-12)
+
+        # Large-magnitude float32 log-weights must not be misclassified as constant
+        large_lw = (-1e6 + _synthetic_log_weights(scale=0.5, n=1_000)).astype(
+            np.float32
+        )
+        _, k_large = _psis_fit(large_lw)
+        assert np.isfinite(k_large) and k_large > 0.4
+
+        # Identical upper tail (sigma=nan in GPD fit) must report k=inf, not prior pull
+        deg_tail = np.concatenate([np.full(1900, -math.log(2.0)), np.zeros(100)])
+        _, k_deg = _psis_fit(deg_tail)
+        assert k_deg == float("inf")
+
+        # Large k overflow in _gpd_icdf must not emit warnings
+        assert np.isinf(_gpd_icdf(np.array([0.99]), 500.0, 1.0)[0])
+
+    def test_matches_diagnostic_and_batching(self):
+        zdim = 2
+        guide = normal_guide_factory(zdim, 0.95)
+
+        khat_diag = psis_diagnostic(
+            random.key(42), {}, normal_model, guide, zdim, num_particles=1_000
+        )
+        res_full = psis_weights(
+            random.key(42), {}, normal_model, guide, zdim, num_particles=1_000
+        )
+        res_batched = psis_weights(
+            random.key(42),
+            {},
+            normal_model,
+            guide,
+            zdim,
+            num_particles=1_000,
+            chunk_size=300,
+        )
+
+        assert isinstance(res_full, PSISResult)
+        assert isinstance(res_full.log_weights, np.ndarray)
+        assert res_full.log_weights.dtype == np.float64
+        assert_allclose(res_full.khat, khat_diag, atol=1e-6)
+        assert_allclose(res_full.khat, res_batched.khat, atol=1e-6)
+        assert_allclose(res_full.log_weights, res_batched.log_weights, atol=1e-6)
+        assert_allclose(res_full.samples["z"], res_batched.samples["z"], atol=1e-6)
+        assert_allclose(logsumexp(res_full.log_weights), 0.0, atol=1e-12)
+        assert res_full.samples["z"].shape == (1_000, zdim)
+
+    def test_improves_posterior_moments(self):
+        y_obs = jnp.array([2.0, 2.5, 1.8, 2.2])
+        # Exact conjugate posterior for Normal(0, 2) prior and 4 Normal(mu, 1) obs:
+        # precision = 1/4 + 4 = 4.25, mean = sum(y)/4.25 = 2.0, sd = 1/sqrt(4.25)
+        true_mean = float(jnp.sum(y_obs)) / 4.25
+        true_sd = 1.0 / np.sqrt(4.25)
+
+        def model(y):
+            mu = numpyro.sample("mu", dist.Normal(0.0, 2.0))
+            numpyro.sample("obs", dist.Normal(mu, 1.0), obs=y)
+
+        def guide(y):
+            # Biased and underdispersed approximation (k-hat stays well below 0.7)
+            numpyro.sample("mu", dist.Normal(1.70, 0.42))
+
+        res = psis_weights(random.key(0), {}, model, guide, y_obs, num_particles=6_000)
+        assert res.khat < 0.7
+
+        draws = np.asarray(res.samples["mu"], dtype=np.float64)
+        weights = np.exp(res.log_weights)
+
+        raw_mean = float(np.mean(draws))
+        raw_sd = float(np.std(draws))
+        psis_mean = float(np.sum(weights * draws))
+        psis_sd = float(np.sqrt(np.sum(weights * (draws - psis_mean) ** 2)))
+
+        assert abs(psis_mean - true_mean) < 0.04
+        assert abs(psis_mean - true_mean) < 0.25 * abs(raw_mean - true_mean)
+        assert abs(psis_sd - true_sd) < 0.04
+        assert abs(psis_sd - true_sd) < 0.5 * abs(raw_sd - true_sd)
+
+    def test_autoguide_constrained_and_deterministic(self):
+        def model(y=None):
+            z = numpyro.sample("z", dist.LogNormal(0.0, 0.5))
+            numpyro.deterministic("z_sq", z**2)
+            numpyro.sample("obs", dist.LogNormal(jnp.log(z), 0.5), obs=y)
+
+        y_obs = jnp.array(1.5)
+        trained_guide = AutoLowRankMultivariateNormal(model)
+        svi = SVI(model, trained_guide, numpyro.optim.Adam(0.02), Trace_ELBO())
+        svi_result = svi.run(random.key(0), 500, y_obs, progress_bar=False)
+
+        fresh_guide = AutoLowRankMultivariateNormal(model)
+        with jax.checking_leaks():
+            res = psis_weights(
+                random.key(1),
+                svi_result.params,
+                model,
+                fresh_guide,
+                y_obs,
+                num_particles=1_000,
+            )
+        assert set(res.samples.keys()) == {"z", "z_sq"}
+        assert "_auto_latent" not in res.samples
+        assert "obs" not in res.samples
+        assert jnp.all(res.samples["z"] > 0.0)
+        assert_allclose(res.samples["z_sq"], res.samples["z"] ** 2, rtol=1e-5)
+        assert res.khat < min(1.0 - 1.0 / np.log10(1_000), 0.7)
+
+    @pytest.mark.parametrize("num_particles", [100, 1_000])
+    def test_constant_weights_uniform_no_warning(self, num_particles):
+        def perfect_model():
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+
+        expected_lw = np.full(num_particles, -np.log(num_particles))
+
+        res_eq = psis_weights(
+            random.key(0),
+            {},
+            perfect_model,
+            perfect_model,
+            num_particles=num_particles,
+        )
+        assert res_eq.khat == float("inf")
+        assert_allclose(res_eq.log_weights, expected_lw, atol=1e-12)
+
+        def conj_model(x):
+            w = numpyro.sample("w", dist.Normal(0.0, 1.0))
+            numpyro.sample("x", dist.Normal(w, 1.0), obs=x)
+
+        def exact_guide(x):
+            numpyro.sample("w", dist.Normal(1.0, jnp.sqrt(0.5)))
+
+        res_conj = psis_weights(
+            random.key(0), {}, conj_model, exact_guide, 2.0, num_particles=num_particles
+        )
+        assert res_conj.khat == float("inf")
+        assert_allclose(res_conj.log_weights, expected_lw, atol=1e-12)
+
+    @pytest.mark.parametrize(
+        "num_particles, expected_threshold",
+        [(100, "0.50"), (2_500, "0.70")],
+    )
+    def test_khat_threshold_warning(self, num_particles, expected_threshold):
+        def shifted_model():
+            numpyro.sample("z", dist.Normal(5.0, 1.0))
+
+        def zero_guide():
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+
+        with pytest.warns(match=rf"exceeds threshold \({expected_threshold}\)"):
+            res = psis_weights(
+                random.key(0),
+                {},
+                shifted_model,
+                zero_guide,
+                num_particles=num_particles,
+            )
+        assert res.khat >= float(expected_threshold)
+        assert_allclose(logsumexp(res.log_weights), 0.0, atol=1e-12)
+
+    def test_insufficient_tail_warning(self):
+        guide = normal_guide_factory(1, 0.5)
+        with pytest.warns(match="Not enough tail samples"):
+            res = psis_weights(
+                random.key(0), {}, normal_model, guide, 1, num_particles=20
+            )
+        assert res.khat == float("inf")
+        assert_allclose(logsumexp(res.log_weights), 0.0, atol=1e-12)
+
+    @pytest.mark.parametrize("fn", [psis_diagnostic, psis_weights])
+    def test_rejects_missing_model_latents(self, fn):
+        def model(x):
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+            w = numpyro.sample("w", dist.Normal(0.0, 1.0))
+            numpyro.sample("x", dist.Normal(w, 1.0), obs=x)
+
+        def guide_missing_w(x):
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+
+        with pytest.raises(ValueError, match="missing from the guide.*'w'"):
+            fn(random.key(0), {}, model, guide_missing_w, 2.0, num_particles=20)
+
+        def enum_model():
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+            numpyro.sample("c", dist.Bernoulli(0.5), infer={"enumerate": "parallel"})
+
+        def guide_missing_c():
+            numpyro.sample("z", dist.Normal(0.0, 1.0))
+
+        with pytest.raises(ValueError, match="missing from the guide.*'c'"):
+            fn(random.key(0), {}, enum_model, guide_missing_c, num_particles=20)
+
+    @pytest.mark.parametrize("fn", [psis_diagnostic, psis_weights])
+    def test_rejects_subsampled_plates(self, fn):
+        data = jnp.arange(10.0)
+
+        def model(y):
+            loc = numpyro.sample("loc", dist.Normal(0.0, 1.0))
+            with numpyro.plate("data", len(y), subsample_size=4) as idx:
+                numpyro.sample("obs", dist.Normal(loc, 1.0), obs=y[idx])
+
+        def guide(y):
+            numpyro.sample("loc", dist.Normal(0.0, 1.0))
+
+        with pytest.raises(ValueError, match="subsampled plates.*'data'"):
+            fn(random.key(0), {}, model, guide, data, num_particles=20)

@@ -80,6 +80,14 @@ psis_diagnostic
 ---------------
 .. autofunction:: numpyro.infer.importance.psis_diagnostic
 
+psis_weights
+------------
+.. autofunction:: numpyro.infer.importance.psis_weights
+
+PSISResult
+----------
+.. autodata:: numpyro.infer.importance.PSISResult
+
 find_valid_initial_params
 -------------------------
 .. autofunction:: numpyro.infer.util.find_valid_initial_params

@@ -15,7 +15,7 @@ from numpyro.infer.ensemble import AIES, ESS
 from numpyro.infer.gibbs import CustomGibbs, DiscreteGibbs, Gibbs
 from numpyro.infer.hmc import HMC, NUTS
 from numpyro.infer.hmc_gibbs import HMCECS, DiscreteHMCGibbs, HMCGibbs
-from numpyro.infer.importance import psis_diagnostic
+from numpyro.infer.importance import PSISResult, psis_diagnostic, psis_weights
 from numpyro.infer.initialization import (
     init_to_feasible,
     init_to_mean,
@@ -49,6 +49,7 @@ __all__ = [
     "initialize_model",
     "log_likelihood",
     "psis_diagnostic",
+    "psis_weights",
     "reparam",
     "BarkerMH",
     "CustomGibbs",
@@ -63,6 +64,7 @@ __all__ = [
     "MCMC",
     "MixedHMC",
     "NUTS",
+    "PSISResult",
     "Predictive",
     "RenyiELBO",
     "SA",
