@@ -1,0 +1,38 @@
+# Copyright Contributors to the Pyro project.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Fails if the pull request title does not follow the format in
+# .github/scripts/pr-title.js. It is its own workflow so that an invalid title
+# does not hold back the tests, and so that fixing it does not run them again.
+name: PR Title Check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the title script
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Test the title script
+        run: node .github/scripts/pr-title.js
+
+      - name: Check the title
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { labelsForTitle, HELP } = require(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-title.js`);
+            const { title } = context.payload.pull_request;
+            if (labelsForTitle(title) === null) {
+              core.setFailed(`Invalid pull request title "${title}". ${HELP}`);
+            }

@@ -96,4 +96,4 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 - Create PRNG keys with `jax.random.key`, never the legacy `jax.random.PRNGKey`, in code, tests, docstrings, examples and notebooks. The library still accepts legacy keys from users (`numpyro.util.is_prng_key`), so only tests of that support may create them.
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
 - Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
-- PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.
+- PRs target `master` on `pyro-ppl/numpyro`. PR titles must follow the format in [Pull request titles](CONTRIBUTING.md#pull-request-titles); use it for commit subjects too.
