@@ -1,6 +1,8 @@
 # Copyright Contributors to the Pyro project.
 # SPDX-License-Identifier: Apache-2.0
 
+import itertools
+
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
@@ -13,6 +15,7 @@ import numpyro
 import numpyro.distributions as dist
 from numpyro.distributions import transforms
 from numpyro.distributions.hmm import (
+    DiscreteHMM,
     GammaGaussianHMM,
     GaussianHMM,
     GaussianMRF,
@@ -1166,6 +1169,10 @@ def test_hmm_sample_requires_key():
         IndependentHMM(hmm.expand((2,))).sample(None)
     with pytest.raises(ValueError, match="PRNG key"):
         _linear_hmm(random.key(1), 3, 2, 1).sample(None)
+    with pytest.raises(ValueError, match="PRNG key"):
+        DiscreteHMM(
+            jnp.zeros(2), jnp.zeros((2, 2)), dist.Normal(jnp.zeros(2)), num_steps=3
+        ).sample(None)
 
 
 def test_gaussian_hmm_coerces_integer_matrices_to_float():
@@ -1830,3 +1837,201 @@ def test_gamma_gaussian_hmm_and_mrf_jit_vmap_pytree(kind):
         jnp.stack([make(2.0).log_prob(x[0]), make(4.0).log_prob(x[0])]),
         rtol=1e-6,
     )
+
+
+def _path_log_joint(init_logits, trans_logits, obs_logp):
+    """
+    Brute force over every hidden path: ``log p(z_{0:T}, x_{1:T})`` of each
+    path and the path's final state, from ``obs_logp[t, j] = log p(x_t | z_t = j)``
+    of shape ``(T, S)``. Differentiable.
+    """
+    T, S = obs_logp.shape
+    paths = np.array(list(itertools.product(range(S), repeat=T + 1)))
+    t = np.arange(T)
+    trans = jnp.broadcast_to(jax.nn.log_softmax(trans_logits), (T, S, S))
+    log_joint = jax.nn.log_softmax(init_logits)[paths[:, 0]] + (
+        trans[t, paths[:, :-1], paths[:, 1:]] + obs_logp[t, paths[:, 1:]]
+    ).sum(-1)
+    return log_joint, paths[:, -1]
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+@pytest.mark.parametrize("num_steps", [1, 5])
+@pytest.mark.parametrize("obs", ["categorical", "normal"])
+def test_discrete_hmm_log_prob_and_filter_match_enumeration(num_steps, obs, sequential):
+    S = 3
+    keys = random.split(random.key(0), 4)
+    init = random.normal(keys[0], (S,))
+    trans = random.normal(keys[1], (num_steps, S, S))
+    if obs == "categorical":
+        obs_dist = dist.Categorical(logits=random.normal(keys[2], (num_steps, S, 4)))
+    else:
+        loc = random.normal(keys[2], (num_steps, S, 2))
+        obs_dist = dist.Normal(loc, 0.7).to_event(1)
+    x = obs_dist.sample(keys[3])[:, 0]
+    hmm = DiscreteHMM(init, trans, obs_dist, num_steps=num_steps, sequential=sequential)
+    obs_logp = obs_dist.log_prob(jnp.expand_dims(x, -1 - obs_dist.event_dim))
+    log_joint, last = _path_log_joint(init, trans, obs_logp)
+    log_evidence = jax.nn.logsumexp(log_joint)
+    final = jnp.stack([jax.nn.logsumexp(log_joint[last == j]) for j in range(S)])
+    assert_allclose(hmm.log_prob(x), log_evidence, rtol=1e-5)
+    assert_allclose(hmm.filter(x).probs, jnp.exp(final - log_evidence), rtol=1e-5)
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+@pytest.mark.parametrize("num_steps", [1, 4])
+def test_discrete_hmm_structural_zeros(num_steps, sequential):
+    # A left-to-right chain started in state 0: state 2 is unreachable after one
+    # step, and some emissions have probability zero.
+    init = jnp.log(jnp.array([1.0, 0.0, 0.0]))
+    trans = jnp.log(jnp.array([[0.7, 0.3, 0.0], [0.0, 0.6, 0.4], [0.0, 0.0, 1.0]]))
+    emit = jnp.array([[0.9, 0.1, 0.0], [0.2, 0.8, 0.0], [0.0, 0.1, 0.9]])
+    obs_dist = dist.Categorical(probs=emit)
+    hmm = DiscreteHMM(init, trans, obs_dist, num_steps=num_steps, sequential=sequential)
+    x = jnp.array([0, 1, 1, 2])[:num_steps]
+    log_joint, _ = _path_log_joint(init, trans, jnp.log(emit[:, x].T))
+    assert_allclose(hmm.log_prob(x), jax.nn.logsumexp(log_joint), rtol=1e-5)
+    # x_1 = 2 needs z_1 = 2, which cannot follow z_0 = 0.
+    assert hmm.log_prob(x.at[0].set(2)) == -jnp.inf
+
+    # Emissions 20 standard deviations apart and a sequence that a
+    # left-to-right path cannot follow closely: the likely paths lie about
+    # 200 nats below the row and column maxima of the step matrices.
+    x = jnp.array([20.0, 0.0, 20.0, 40.0])[:num_steps]
+
+    def log_prob(init, loc):
+        obs_dist = dist.Normal(loc, 1.0)
+        return DiscreteHMM(
+            init, trans, obs_dist, num_steps=num_steps, sequential=sequential
+        ).log_prob(x)
+
+    def expected(init, loc):
+        obs_logp = dist.Normal(loc, 1.0).log_prob(x[:, None])
+        return jax.nn.logsumexp(_path_log_joint(init, trans, obs_logp)[0])
+
+    loc = jnp.array([0.0, 20.0, 40.0])
+    assert_allclose(log_prob(init, loc), expected(init, loc), rtol=1e-5)
+    grads = jax.grad(log_prob, argnums=(0, 1))(init, loc)
+    expected_grads = jax.grad(expected, argnums=(0, 1))(init, loc)
+    for actual, desired in zip(grads, expected_grads):
+        assert_allclose(actual, desired, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "init_shape,trans_shape,obs_shape,batch_shape",
+    [
+        ((), (4,), (4,), ()),
+        ((), (), (), ()),
+        ((3,), (4,), (1,), (3,)),
+        ((4, 1, 1), (3, 1, 4), (2, 4), (4, 3, 2)),
+    ],
+    ids=str,
+)
+def test_discrete_hmm_shapes(init_shape, trans_shape, obs_shape, batch_shape):
+    T, S = 4, 3
+    keys = random.split(random.key(0), 5)
+    init = random.normal(keys[0], init_shape + (S,))
+    trans = random.normal(keys[1], trans_shape + (S, S))
+    obs = dist.Normal(random.normal(keys[2], obs_shape + (S, 2)), 1.0).to_event(1)
+    homogeneous = trans_shape[-1:] != (T,) and obs_shape[-1:] != (T,)
+    hmm = DiscreteHMM(init, trans, obs, num_steps=T if homogeneous else None)
+    assert hmm.batch_shape == batch_shape
+    assert hmm.event_shape == (T, 2)
+
+    x = hmm.sample(keys[3], (2,))
+    assert x.shape == (2,) + batch_shape + (T, 2)
+    assert hmm.log_prob(x).shape == (2,) + batch_shape
+    assert hmm.filter(x).batch_shape == (2,) + batch_shape
+
+    expanded = hmm.expand((5,) + batch_shape)
+    assert expanded.sample(keys[4]).shape == (5,) + batch_shape + (T, 2)
+    assert_allclose(
+        expanded.log_prob(x[0]),
+        jnp.broadcast_to(hmm.log_prob(x[0]), (5,) + batch_shape),
+        rtol=1e-6,
+    )
+    sequential = DiscreteHMM(
+        init, trans, obs, num_steps=T if homogeneous else None, sequential=True
+    )
+    assert_allclose(
+        sequential.expand((5,) + batch_shape).log_prob(x[0]),
+        expanded.log_prob(x[0]),
+        rtol=1e-5,
+    )
+    if homogeneous:
+        tiled = DiscreteHMM(
+            init,
+            jnp.broadcast_to(trans, (T, S, S)),
+            obs.expand((T, S)),
+        )
+        assert_allclose(tiled.log_prob(x), hmm.log_prob(x), rtol=1e-6)
+
+
+def test_discrete_hmm_sample_matches_log_prob():
+    S, T = 3, 3
+    init = random.normal(random.key(0), (S,))
+    trans = 2.0 * random.normal(random.key(1), (T, S, S))
+    # Near-identity emissions that change with t, so that a sequence almost
+    # identifies its hidden path and errors in the transitions show.
+    probs = np.stack([0.9 * np.roll(np.eye(S), t, axis=1) + 0.1 / S for t in range(T)])
+    hmm = DiscreteHMM(init, trans, dist.Categorical(probs=jnp.asarray(probs)))
+    x = hmm.sample(random.key(2), (50_000,))
+    seqs = np.array(list(itertools.product(range(S), repeat=T)))
+    actual = (x[:, None, :] == seqs).all(-1).mean(0)
+    assert_allclose(actual, np.exp(hmm.log_prob(seqs)), atol=0.01)
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+def test_discrete_hmm_jit_vmap(sequential):
+    S, T = 2, 4
+    # Explicit (T, S) batch axes so that a mapped axis lands in front of them.
+    obs = dist.Normal(jnp.broadcast_to(jnp.arange(S, dtype=float), (T, S)), 1.0)
+
+    def make(scale):
+        return DiscreteHMM(
+            jnp.array([0.0, scale]), scale * jnp.eye(S), obs, sequential=sequential
+        )
+
+    hmm = make(1.0)
+    x = hmm.sample(random.key(0), (3,))
+    assert_allclose(
+        jax.jit(lambda d, v: d.log_prob(v))(hmm, x), hmm.log_prob(x), rtol=1e-6
+    )
+    scales = jnp.array([0.5, 2.0])
+    mapped = jax.vmap(make)(scales)
+    assert mapped.batch_shape == (2,)
+    assert_allclose(
+        mapped.log_prob(x[0]),
+        jnp.stack([make(s).log_prob(x[0]) for s in scales]),
+        rtol=1e-6,
+    )
+
+
+def test_discrete_hmm_validates_each_step_against_any_state():
+    # Binomial bounds vary by step and by state; a count is valid when the
+    # emission of some state at that step allows it. The emission's own check
+    # would flag counts that only some states allow, so it is off.
+    obs = dist.Binomial(
+        total_count=jnp.array([[3, 10], [5, 10], [10, 3]]),
+        probs=jnp.array([0.2, 0.8]),
+        validate_args=False,
+    )
+    x = jnp.array([8, 1, 9])
+    hmm = DiscreteHMM(jnp.zeros(2), jnp.zeros((2, 2)), obs, validate_args=True)
+    unvalidated = DiscreteHMM(jnp.zeros(2), jnp.zeros((2, 2)), obs, validate_args=False)
+    assert jnp.isfinite(hmm.log_prob(x))
+    assert hmm.log_prob(x) == unvalidated.log_prob(x)
+    with pytest.warns(UserWarning, match="Out-of-support"):
+        assert hmm.log_prob(x.at[0].set(11)) == -jnp.inf
+
+
+def test_discrete_hmm_invalid_arguments():
+    obs = dist.Normal(jnp.zeros((4, 3)), 1.0)
+    with pytest.raises(ValueError, match="transition_logits"):
+        DiscreteHMM(jnp.zeros(3), jnp.zeros((4, 2, 2)), obs)
+    with pytest.raises(ValueError, match="observation_dist"):
+        DiscreteHMM(jnp.zeros(2), jnp.zeros((4, 2, 2)), obs)
+    # Integer logits are promoted to float without a cast warning.
+    hmm = DiscreteHMM(jnp.zeros(3, dtype=int), jnp.zeros((4, 3, 3), dtype=int), obs)
+    with pytest.raises(ValueError, match="trailing shape"):
+        hmm.log_prob(jnp.zeros(3))

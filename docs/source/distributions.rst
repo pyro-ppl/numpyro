@@ -495,6 +495,14 @@ HiddenMarkovModel
     :show-inheritance:
     :member-order: bysource
 
+DiscreteHMM
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.DiscreteHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 GaussianHMM
 ^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.hmm.GaussianHMM
@@ -1401,3 +1409,7 @@ log1mexp
 logdiffexp
 ^^^^^^^^^^
 .. autofunction:: numpyro.distributions.util.logdiffexp
+
+safe_logmatmulexp
+^^^^^^^^^^^^^^^^^
+.. autofunction:: numpyro.distributions.util.safe_logmatmulexp

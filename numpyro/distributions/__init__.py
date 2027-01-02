@@ -116,6 +116,7 @@ from numpyro.distributions.distribution import (
     Unit,
 )
 from numpyro.distributions.hmm import (
+    DiscreteHMM,
     GammaGaussianHMM,
     GaussianHMM,
     GaussianMRF,
@@ -172,6 +173,7 @@ __all__ = [
     "Delta",
     "Dirichlet",
     "DirichletMultinomial",
+    "DiscreteHMM",
     "DiscreteUniform",
     "Distribution",
     "DoublyTruncatedPowerLaw",
