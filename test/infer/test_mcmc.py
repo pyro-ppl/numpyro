@@ -1651,7 +1651,7 @@ def test_args_are_freed(progress_bar, to_array):
         x = numpyro.sample("x", dist.Normal(0, 100))
         numpyro.sample("y", dist.Normal(x, 1), obs=y)
 
-    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    mcmc = MCMC(SA(model), num_warmup=1, num_samples=1)
     mcmc.progress_bar = progress_bar  # the constructor disables it on CI
     refs = []
     for i in range(10):
@@ -1672,15 +1672,16 @@ def test_recently_used_args_stay_cached():
         x = numpyro.sample("x", dist.Normal(0, 100))
         numpyro.sample("y", dist.Normal(x, 1), obs=y)
 
-    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1, progress_bar=False)
+    mcmc = MCMC(SA(model), num_warmup=1, num_samples=1, progress_bar=False)
     ys = [np.full(2, i, dtype=np.float32) for i in range(9)]
     for y in ys[:8]:
-        mcmc.run(random.key(0), y)
+        mcmc._compile(random.key(0), y)
     first = next(iter(mcmc._cache))
     mcmc.run(random.key(0), ys[0])  # now the most recently used
     mcmc.run(random.key(0), ys[8])  # evicts `ys[1]`
     assert first in mcmc._cache
     assert len(mcmc._cache) == 8
+    assert not mcmc._init_state_cache  # its keys may be reused after an eviction
 
 
 @pytest.mark.parametrize("progress_bar", [False, True])

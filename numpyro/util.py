@@ -221,12 +221,19 @@ def _is_under_jax_transform():
     return not trace_state_clean()
 
 
+class _FunctionCache(OrderedDict):
+    # Pickles as empty: the compiled functions cannot be pickled with their owner.
+    def __reduce__(self):
+        return _FunctionCache, ()
+
+
 def cached_by(owner_fn, *keys):
     """
     Cache the decorated function in the `__dict__` of `owner_fn`, so that it is freed
     together with `owner_fn`. A global cache would keep everything they close over alive.
+    The cache of a bound method lives on the function of its class, and is not freed.
     """
-    max_size = 8
+    max_size = 16  # `fori_collect` uses two entries per `transform`
     # `functools.wraps` copies `__dict__`, so a wrapper can share the cache of `owner_fn`.
     keys = (owner_fn, *keys)
 
@@ -237,7 +244,7 @@ def cached_by(owner_fn, *keys):
             return fn
 
         try:
-            fn_cache = owner_fn.__dict__.setdefault("_numpyro_cache", OrderedDict())
+            fn_cache = owner_fn.__dict__.setdefault("_numpyro_cache", _FunctionCache())
         except AttributeError:  # e.g. builtins have no (writable) `__dict__`
             return fn
         hashkeys = (*keys, fn.__name__)
