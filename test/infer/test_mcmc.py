@@ -19,9 +19,10 @@ import numpyro.distributions as dist
 from numpyro.distributions.transforms import AffineTransform
 from numpyro.infer import AIES, ESS, HMC, MCMC, NUTS, SA, BarkerMH, init_to_value
 from numpyro.infer.hmc import hmc
+from numpyro.infer.hmc_util import euclidean_kinetic_energy
 from numpyro.infer.reparam import TransformReparam
 from numpyro.infer.sa import _get_proposal_loc_and_scale, _numpy_delete
-from numpyro.infer.util import initialize_model
+from numpyro.infer.util import init_params_from_values, initialize_model
 from numpyro.util import fori_collect, is_prng_key
 
 
@@ -228,6 +229,13 @@ def test_improper_normal(max_tree_depth):
     assert_allclose(jnp.mean(samples["loc"], 0), true_coef, atol=0.007)
 
 
+def test_kinetic_fn_must_be_euclidean():
+    # the momentum is drawn from N(0, M), which is exp(-K) only for the euclidean K
+    with pytest.raises(ValueError, match="euclidean kinetic energy"):
+        NUTS(potential_fn=lambda z: z, kinetic_fn=lambda m_inv, r: r)
+    NUTS(potential_fn=lambda z: z, kinetic_fn=euclidean_kinetic_energy)
+
+
 @pytest.mark.parametrize(
     "kernel_cls,chain_method,num_chains",
     [
@@ -302,6 +310,18 @@ def test_barker_current_potential():
     point = {"x": jnp.array(2.0)}
     assert_allclose(shifted(point) - zero(point), 30.0)
     assert_allclose(jax.grad(shifted)(point)["x"], -8.0)
+
+
+def test_barker_nan_proposal_is_rejected():
+    # The potential is finite at the init point and NaN everywhere else, so the
+    # acceptance probability of any proposal is NaN. It must count as a
+    # rejection; otherwise the NaN reaches the step size adaptation.
+    kernel = BarkerMH(potential_fn=lambda z: jnp.where(z == 0.0, 0.0, jnp.nan))
+    state = kernel.init(random.key(0), 10, jnp.array(0.0), None, None)
+    state = kernel.sample(state, (), {})
+    assert state.accept_prob == 0.0
+    assert state.z == 0.0
+    assert jnp.isfinite(state.adapt_state.step_size)
 
 
 @pytest.mark.parametrize("kernel_cls", [HMC, NUTS, SA, BarkerMH, AIES, ESS])
@@ -609,6 +629,9 @@ def test_prior_with_sample_shape():
 @pytest.mark.parametrize("progress_bar", [True, False])
 @pytest.mark.filterwarnings("ignore:There are not enough devices:UserWarning")
 def test_empty_model(num_chains, chain_method, progress_bar):
+    if progress_bar and "CI" in os.environ:
+        pytest.skip("duplicated test: MCMC disables the progress bar in CI")
+
     def model():
         pass
 
@@ -994,6 +1017,8 @@ def test_compile_warmup_run(num_chains, chain_method, progress_bar):
         pytest.skip("duplicated test")
     if num_chains > 1 and chain_method == "parallel":
         pytest.skip("duplicated test")
+    if progress_bar and "CI" in os.environ:
+        pytest.skip("duplicated test: MCMC disables the progress bar in CI")
 
     rng_key = random.key(0)
     num_samples = 10
@@ -1108,6 +1133,51 @@ def test_SA_chain_gradient_free(num_chains):
 
     mcmc = MCMC(SA(model), num_warmup=10, num_samples=10, num_chains=num_chains)
     mcmc.run(random.key(0))
+
+
+def test_non_integer_mcmc_arguments():
+    def model():
+        numpyro.sample("x", dist.Normal())
+
+    with pytest.raises(TypeError):
+        MCMC(NUTS(model), num_warmup=5, num_samples=10.0)
+
+
+@pytest.mark.parametrize("event_shape", [(), (2,)])
+def test_SA_vectorized_chains(event_shape):
+    def model(mean):
+        numpyro.sample("x", dist.Normal(mean, 1.0).expand(event_shape))
+
+    def make(kernel, num_warmup):
+        return MCMC(
+            kernel,
+            num_warmup=num_warmup,
+            num_samples=10,
+            num_chains=2,
+            chain_method="vectorized",
+            progress_bar=False,
+        )
+
+    def run(mcmc, rng_key, mean, **kwargs):
+        mcmc.run(rng_key, mean, extra_fields=("mean_accept_prob",), **kwargs)
+        return (
+            mcmc.get_samples(group_by_chain=True)["x"],
+            mcmc.get_extra_fields(group_by_chain=True)["mean_accept_prob"],
+        )
+
+    kernel = SA(model)
+    mcmc = make(kernel, 10)
+    x, _ = run(mcmc, random.key(0), 0.0)
+    assert x.shape == (2, 10, *event_shape)  # gh-2391; (2,) was silently (2, 10)
+    run(mcmc, random.key(1), 10.0)  # gh-2392: rerun must not vmap twice
+    # kernel reused with another num_warmup must match a fresh kernel
+    actual = run(make(kernel, 20), random.key(1), 10.0)
+    expected = run(make(SA(model), 20), random.key(1), 10.0)
+    jax.tree.map(assert_allclose, actual, expected)
+    # explicit init_params are honored
+    init = {"x": jnp.full((2, *event_shape), 100.0)}
+    x, _ = run(make(SA(model), 0), random.key(2), 0.0, init_params=init)
+    assert_allclose(x, 100.0, atol=10)
 
 
 def test_model_with_lift_handler():
@@ -1412,3 +1482,155 @@ def test_empty_summary():
     mcmc.run(random.key(0))
 
     mcmc.print_summary()
+
+
+def test_barker_chains_start_at_init_params():
+    def model():
+        numpyro.sample("x", dist.HalfNormal(1.0))
+
+    x = np.array([0.5, 2.0])
+    init_params = init_params_from_values(random.key(0), model, {"x": x}, num_chains=2)
+    mcmc = MCMC(
+        BarkerMH(model, step_size=1e-6, adapt_step_size=False),
+        num_warmup=0,
+        num_samples=1,
+        num_chains=2,
+        chain_method="sequential",
+        progress_bar=False,
+    )
+    mcmc.run(random.key(1), init_params=init_params)
+    samples = mcmc.get_samples(group_by_chain=True)["x"]
+    assert_allclose(samples[:, 0], x, rtol=1e-2)
+
+
+@pytest.mark.parametrize("progress_bar, num_chains", [(False, 1), (True, 2)])
+def test_numpy_arg_edited_in_place(progress_bar, num_chains):
+    def model(y):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=100,
+        num_samples=100,
+        num_chains=num_chains,
+        chain_method="vectorized",
+    )
+    mcmc.progress_bar = progress_bar  # the constructor disables it on CI
+
+    def posterior_mean(y):
+        mcmc.run(random.key(0), y)
+        return mcmc.get_samples()["x"].mean()
+
+    y = np.zeros(50, dtype=np.float32)
+    assert_allclose(posterior_mean(y), 0.0, atol=0.2)
+    y[:] = 50.0
+    assert_allclose(posterior_mean(y), 50.0, atol=0.2)
+    # Same content as the first run, whose array has been edited since.
+    assert_allclose(posterior_mean(np.zeros_like(y)), 0.0, atol=0.2)
+
+
+def test_numpy_object_arg_edited_in_place():
+    def model(groups):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        for i, y in enumerate(groups):
+            numpyro.sample(f"y{i}", dist.Normal(x, 1), obs=y)
+
+    mcmc = MCMC(NUTS(model), num_warmup=100, num_samples=100)
+    mcmc.progress_bar = True  # the constructor disables it on CI
+
+    groups = np.empty(2, dtype=object)
+    groups[:] = [np.zeros(20, dtype=np.float32), np.zeros(30, dtype=np.float32)]
+    mcmc.run(random.key(0), groups)
+    assert mcmc._args[0] is groups  # a copy per run could not be shared or freed
+    for y in groups:
+        y[:] = 50.0
+    mcmc.run(random.key(0), groups)
+    assert_allclose(mcmc.get_samples()["x"].mean(), 50.0, atol=0.2)
+
+
+def test_numpy_arg_copy_is_shared_and_read_only():
+    def model(y):
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    y = np.zeros(3)
+    mcmc.run(random.key(0), y)
+    copy = mcmc._args[0]
+    assert copy is not y
+    # equal content gets the same copy, also in other `MCMC` objects
+    mcmc.run(random.key(0), y.copy())
+    assert mcmc._args[0] is copy
+    with pytest.raises(ValueError, match="read-only"):
+        copy[:] = 1.0
+
+
+@pytest.mark.parametrize("jit_model_args", [False, True])
+def test_numpy_arg_edited_right_after_run(jit_model_args):
+    def model(data):
+        x = numpyro.sample("x", dist.Normal(0, 100))
+        numpyro.sample("y", dist.Normal(x, 1), obs=data["y"])
+
+    # 64-byte aligned, so that JAX can share the memory on CPU instead of copying it
+    buf = np.zeros(400_064, dtype=np.uint8)
+    start = -buf.ctypes.data % 64
+    y = buf[start : start + 400_000].view(np.float32)
+    mcmc = MCMC(
+        NUTS(model),
+        num_warmup=300,
+        num_samples=300,
+        progress_bar=False,
+        jit_model_args=jit_model_args,
+    )
+    # a dict is unhashable, so these functions are not cached
+    mcmc.run(random.key(0), {"y": y})
+    y[:] = 50.0  # `run` may return before the computation is finished
+    assert_allclose(mcmc.get_samples()["x"].mean(), 0.0, atol=0.2)
+
+
+def test_numpy_masked_args_with_different_masks():
+    def model(y):
+        p = numpyro.sample("p", dist.Beta(1, 1))
+        observed = ~np.ma.getmaskarray(y)
+        obs = np.ma.getdata(y).astype(int)
+        numpyro.sample("y", dist.Bernoulli(p).expand([100]).mask(observed), obs=obs)
+
+    values = np.array([True] * 50 + [False] * 50)
+    mcmc = MCMC(NUTS(model), num_warmup=500, num_samples=1000, progress_bar=False)
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=np.zeros(100, bool)))
+    # `tobytes` fills the masked entries with `True`, the same bytes as in the first run
+    mcmc.run(random.key(0), np.ma.masked_array(values, mask=values))
+    # 50 failures observed: the posterior is Beta(1, 51)
+    assert_allclose(mcmc.get_samples()["p"].mean(), 1 / 52, atol=0.02)
+
+
+@pytest.mark.parametrize("kernel_cls", [NUTS, SA])
+def test_dict_arg_keeps_key_order(kernel_cls):
+    orders = set()
+
+    def model(data):
+        orders.add(tuple(data))
+        numpyro.sample("x", dist.Normal(0, 1))
+
+    mcmc = MCMC(
+        kernel_cls(model),
+        num_warmup=1,
+        num_samples=1,
+        num_chains=2,
+        chain_method="vectorized",
+    )
+    mcmc.run(random.key(0), {"b": np.zeros(2), "a": np.ones(2)})
+    assert orders == {("b", "a")}
+
+
+def test_pytree_object_arg_is_not_copied():
+    priors = []
+
+    def model(prior):
+        priors.append(prior)
+        numpyro.sample("x", prior)
+
+    prior = dist.Normal(0.0, 1.0)
+    mcmc = MCMC(NUTS(model), num_warmup=1, num_samples=1)
+    mcmc.run(random.key(0), prior)
+    assert priors[0] is prior

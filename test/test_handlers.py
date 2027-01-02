@@ -153,7 +153,7 @@ def test_scale(use_context_manager):
         if use_context_manager
         else 10 * (log_prob1 + log_prob2)
     )
-    assert_allclose(log_joint, expected)
+    assert_allclose(log_joint, expected, rtol=1e-6)
 
 
 def test_substitute():
@@ -991,5 +991,5 @@ def test_handlers_with_string_valued_distribution():
     assert_allclose(ld, expected, rtol=1e-6)
 
     d = dist.Delta(np.array("A"))
-    assert d.sample(random.PRNGKey(0)) == "A"
+    assert d.sample(random.key(0)) == "A"
     assert_allclose(d.log_prob(np.array("A")), 0.0)

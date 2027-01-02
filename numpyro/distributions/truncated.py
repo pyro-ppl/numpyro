@@ -5,6 +5,8 @@
 import math
 from typing import Callable, Optional, Union, cast
 
+import numpy as np
+
 import jax
 from jax import Array, lax
 import jax.numpy as jnp
@@ -26,6 +28,7 @@ from numpyro.distributions.continuous import (
 )
 from numpyro.distributions.distribution import Distribution
 from numpyro.distributions.util import (
+    cdf_within_support,
     clamp_probs,
     lazy_property,
     promote_shapes,
@@ -341,8 +344,10 @@ class TwoSidedTruncatedDistribution(Distribution):
     :param high: the upper truncation point.
 
     .. note::
-        ``mean`` and ``variance`` are only computed for a ``Normal`` base; a ``Cauchy``
-        base returns ``nan`` and any other base raises ``NotImplementedError``.
+        ``mean`` and ``variance`` are only computed for a ``Normal`` or ``Cauchy``
+        base, and any other base raises ``NotImplementedError``. With a
+        ``Cauchy`` base they are ``nan`` where ``low`` or ``high`` is infinite, since
+        the moments do not exist there.
     """
 
     arg_constraints = {
@@ -510,13 +515,134 @@ class TwoSidedTruncatedDistribution(Distribution):
         #   cdf(high) - cdf(low) = cdf(2 * loc - low) - cdf(2 * loc - high)
         return self.base_dist.log_prob(value) - self._log_diff_tail_probs
 
+    @lazy_property
+    def cauchy_moments(self) -> tuple[Array, Array]:
+        r"""Mean and variance of a two-sided truncated
+        :class:`~numpyro.distributions.continuous.Cauchy`, as a ``(mean, variance)``
+        pair.
+
+        ``mean`` and ``variance`` return these values for a ``Cauchy`` base. The base
+        is not checked, and the values are wrong for any other base distribution.
+
+        **Moments**
+
+        Let :math:`X` be Cauchy with location :math:`\mu` and scale :math:`\gamma`,
+        truncated to :math:`[a, b]`. The standardized variable
+        :math:`Z = (X - \mu) / \gamma` lies in :math:`[\alpha, \beta]`, where
+        :math:`\alpha = (a - \mu) / \gamma` and :math:`\beta = (b - \mu) / \gamma`, and
+        has density
+
+        .. math::
+            p(z) = \frac{1}{\Delta \, (1 + z^2)}, \qquad
+            \Delta = \arctan\beta - \arctan\alpha.
+
+        With both bounds finite, its first two moments are [1, 2]
+
+        .. math::
+            \mathbb{E}[Z] &= \frac{1}{\Delta} \int_\alpha^\beta \frac{z}{1 + z^2} \, dz
+                = \frac{1}{2 \Delta} \log\frac{1 + \beta^2}{1 + \alpha^2}, \\
+            \mathbb{E}[Z^2] &= \frac{1}{\Delta} \int_\alpha^\beta
+                \left(1 - \frac{1}{1 + z^2}\right) dz
+                = \frac{\beta - \alpha}{\Delta} - 1,
+
+        and the moments of :math:`X = \mu + \gamma Z` follow:
+
+        .. math::
+            \mathbb{E}[X] = \mu + \gamma \, \mathbb{E}[Z], \qquad
+            \operatorname{Var}[X]
+            = \gamma^2 \left(\mathbb{E}[Z^2] - \mathbb{E}[Z]^2\right).
+
+        Where ``low`` or ``high`` is infinite, the integrands do not decay fast
+        enough for the integrals to converge, so neither moment exists and both
+        entries are ``nan``.
+
+        **Evaluation**
+
+        Evaluated as written, these formulas lose digits in floating point, so the
+        code uses equivalent forms:
+
+        - The width :math:`\beta - \alpha` is computed as :math:`(b - a) / \gamma`,
+          which keeps its digits on a narrow interval far from :math:`\mu`.
+        - :math:`\Delta = \operatorname{atan2}(\beta - \alpha, 1 + \alpha\beta)`, the
+          arctangent difference identity [3], which holds here because
+          :math:`0 < \Delta < \pi`. Subtracting the two arctangents cancels when the
+          bounds are close together or in the same tail.
+        - With :math:`r(z) = \sqrt{1 + z^2}`, the identity
+          :math:`\log u = \operatorname{arcsinh}\frac{u - 1/u}{2}` at
+          :math:`u = r(\beta) / r(\alpha)` gives
+
+          .. math::
+              \frac{1}{2} \log\frac{1 + \beta^2}{1 + \alpha^2}
+              = \operatorname{arcsinh}
+              \frac{(\beta - \alpha)(\beta + \alpha)}{2 \, r(\alpha) \, r(\beta)},
+
+          which stays accurate when :math:`|\alpha|` and :math:`|\beta|` are close,
+          where the logarithm of a ratio near one does not.
+        - :math:`\mathbb{E}[Z^2] - \mathbb{E}[Z]^2` cancels on an interval that is
+          narrow compared with :math:`\gamma` or with its distance from :math:`\mu`.
+          Let :math:`m = (\alpha + \beta) / 2` be the midpoint and
+          :math:`h = (\beta - \alpha) / 2` the half-width. When
+          :math:`2h < 1 + |m|`, the substitution :math:`Z = m + h T` gives
+          :math:`\operatorname{Var}[Z] = h^2 \operatorname{Var}[T]`, where :math:`T`
+          has density proportional to :math:`1 / (1 + (m + h t)^2)` on
+          :math:`[-1, 1]`. That variance is between about :math:`0.26` and
+          :math:`1/3`, so nothing cancels. It is computed with the 16-node
+          Gauss-Legendre rule [4], with nodes :math:`t_k` and weights :math:`w_k`:
+
+          .. math::
+              p_k = \frac{w_k / (1 + (m + h t_k)^2)}{\sum_j w_j / (1 + (m + h t_j)^2)},
+              \qquad
+              \operatorname{Var}[Z] \approx h^2 \left[\sum_k p_k t_k^2
+              - \Big(\sum_k p_k t_k\Big)^2\right].
+
+          The poles of the integrand at :math:`z = \pm i` are more than
+          :math:`\sqrt{2} \, h` from the midpoint there, and the truncation error of
+          the rule is about :math:`10^{-13}` in relative terms. On wider intervals
+          the direct formula is used.
+
+        :return: the pair ``(mean, variance)``, each of shape ``batch_shape``.
+
+        **References:**
+
+        1. Nadarajah, S., & Kotz, S. (2006). A truncated Cauchy distribution.
+           *International Journal of Mathematical Education in Science and
+           Technology*, 37(5), 605-608. https://doi.org/10.1080/00207390600595223
+        2. Olive, D. J. (2008). *Applied Robust Statistics*, Section 4.4 (the variance
+           printed there lacks the factor 2 in the denominator of the squared term).
+           http://parker.ad.siu.edu/Olive/ol-bookp.htm
+        3. https://en.wikipedia.org/wiki/Atan2#Angle_sum_and_difference_identity
+        4. https://en.wikipedia.org/wiki/Gauss%E2%80%93Legendre_quadrature
+        """
+        loc, scale = self.base_dist.loc, self.base_dist.scale
+        finite = jnp.isfinite(self.low) & jnp.isfinite(self.high)
+        low = jnp.where(finite, self.low, loc - scale)
+        high = jnp.where(finite, self.high, loc + scale)
+        z_low, z_high = (low - loc) / scale, (high - loc) / scale
+        width = (high - low) / scale
+        d = jnp.arctan2(width, 1 + z_low * z_high)
+        r_low, r_high = jnp.hypot(1.0, z_low), jnp.hypot(1.0, z_high)
+        mean_z = jnp.arcsinh(width * (z_high + z_low) / (2 * r_low * r_high)) / d
+        mid = (z_low + z_high) / 2
+        t, w = jnp.array(np.polynomial.legendre.leggauss(16), dtype=mid.dtype)
+        p = w / (1 + (mid[..., None] + width[..., None] / 2 * t) ** 2)
+        p = p / p.sum(-1, keepdims=True)
+        var_t = (p * t**2).sum(-1) - (p * t).sum(-1) ** 2
+        var_narrow = (width / 2) ** 2 * var_t
+        var_direct = width / d - 1 - mean_z**2
+        var_z = jnp.where(width < 1 + jnp.abs(mid), var_narrow, var_direct)
+        return (
+            jnp.where(finite, loc + scale * mean_z, jnp.nan),
+            jnp.where(finite, scale**2 * var_z, jnp.nan),
+        )
+
     @property
     def mean(self) -> Array:
         if isinstance(self.base_dist, Normal):
             low_prob, high_prob = self._prob_at_low, self._prob_at_high
             return self.base_dist.loc + (low_prob - high_prob) * self.base_dist.scale**2
         elif isinstance(self.base_dist, Cauchy):
-            return jnp.full(self.batch_shape, jnp.nan)
+            mean, _ = self.cauchy_moments
+            return mean
         else:
             raise NotImplementedError("mean only available for Normal and Cauchy")
 
@@ -532,7 +658,8 @@ class TwoSidedTruncatedDistribution(Distribution):
                 - ((low_prob - high_prob) * self.base_dist.scale) ** 2
             )
         elif isinstance(self.base_dist, Cauchy):
-            return jnp.full(self.batch_shape, jnp.nan)
+            _, variance = self.cauchy_moments
+            return variance
         else:
             raise NotImplementedError("variance only available for Normal and Cauchy")
 
@@ -580,8 +707,9 @@ def TruncatedDistribution(
         are accepted with the same caveat as ``low``.
 
     .. note::
-        ``mean`` and ``variance`` are available in closed form only for a ``Normal``
-        base; a ``Cauchy`` base returns ``nan`` and any other base raises
+        ``mean`` and ``variance`` are available for a ``Normal`` base, and for a
+        ``Cauchy`` base when both bounds are finite. A one-sided truncated
+        ``Cauchy`` has no finite moments and returns ``nan``; any other base raises
         ``NotImplementedError``.
 
     **Example:**
@@ -655,9 +783,12 @@ def TruncatedCauchy(
     :param high: upper truncation point, or None to not truncate from above.
 
     .. note::
-        ``mean`` and ``variance`` return ``nan``: a one-sided truncated Cauchy has no
-        finite moments, and the closed-form moments of the two-sided case are not
-        implemented.
+        ``mean`` and ``variance`` are finite when both bounds are. A one-sided
+        truncated Cauchy has no finite moments, so they return ``nan``. In float32 they
+        overflow once a standardized bound, :math:`(a - \mu) / \gamma` or
+        :math:`(b - \mu) / \gamma`, exceeds about ``1e18`` in magnitude, and the
+        gradient of ``variance`` does beyond about ``1e10``; pass ``None`` for an open
+        side rather than a very large bound.
     """
     return TruncatedDistribution(
         Cauchy(loc, scale), low=low, high=high, validate_args=validate_args
@@ -934,13 +1065,12 @@ class LeftTruncatedGamma(Distribution):
         return jnp.where(jnp.greater_equal(q, 1.0), jnp.inf, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         sf = gammaincc(self.base_dist.concentration, self.base_dist.rate * value)
-        cdf = jnp.where(
-            jnp.less(value, self.low),
-            0.0,
-            jnp.clip(1 - sf / self._normalizer, 0.0, 1.0),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(1 - sf / self._normalizer, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""
@@ -1072,13 +1202,12 @@ class RightTruncatedGamma(Distribution):
         return jnp.where(invalid, jnp.nan, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         cdf = gammainc(self.base_dist.concentration, self.base_dist.rate * value)
-        cdf = jnp.where(
-            jnp.greater(value, self.high),
-            1.0,
-            jnp.clip(cdf / self._normalizer, 0.0, 1.0),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(cdf / self._normalizer, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""
@@ -1247,6 +1376,10 @@ class TwoSidedTruncatedGamma(Distribution):
         return jnp.where(invalid, jnp.nan, x)
 
     def cdf(self, value: ArrayLike) -> Array:
+        return _nan_if_degenerate(self._cdf(value), self._normalizer)
+
+    @cdf_within_support
+    def _cdf(self, value: ArrayLike) -> Array:
         concentration, rate = self.base_dist.concentration, self.base_dist.rate
         truncated_cdf = jnp.where(
             self._use_upper_tail,
@@ -1255,16 +1388,7 @@ class TwoSidedTruncatedGamma(Distribution):
             (gammainc(concentration, rate * value) - self._cdf_at_low)
             / self._normalizer,
         )
-        cdf = jnp.where(
-            jnp.less(value, self.low),
-            0.0,
-            jnp.where(
-                jnp.greater(value, self.high),
-                1.0,
-                jnp.clip(truncated_cdf, 0.0, 1.0),
-            ),
-        )
-        return jnp.where(jnp.greater(self._normalizer, 0.0), cdf, jnp.nan)
+        return jnp.clip(truncated_cdf, 0.0, 1.0)
 
     def _pdf(self, value: ArrayLike) -> Array:
         """Density without support validation, for the Newton step in ``icdf``."""
@@ -1481,6 +1605,16 @@ class TruncatedPolyaGamma(Distribution):
         return jnp.log(sum_even - sum_odd) - 0.5 * jnp.log(2.0 * jnp.pi)
 
 
+def _xlogy_zero_at_zero(x: ArrayLike, y: ArrayLike) -> Array:
+    """``x * log(y)``, set to 0 where ``y <= 0``.
+
+    Unlike :func:`jax.scipy.special.xlogy`, the derivatives are also 0 there
+    instead of NaN, so that higher-order derivatives stay finite.
+    """
+    positive = jnp.greater(y, 0)
+    return jnp.where(positive, x * jnp.log(jnp.where(positive, y, 1.0)), 0.0)
+
+
 class DoublyTruncatedPowerLaw(Distribution):
     r"""Power law distribution with :math:`\alpha` index, and lower and upper bounds.
     We can define the power law distribution as,
@@ -1594,7 +1728,6 @@ class DoublyTruncatedPowerLaw(Distribution):
         def f(x: ArrayLike, alpha: ArrayLike, low: ArrayLike, high: ArrayLike) -> Array:
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
-            # eq_neg1_alpha = jnp.where(~neq_neg1_mask, alpha, -1.0)
 
             def neq_neg1_fn() -> Array:
                 one_more_alpha = 1.0 + neq_neg1_alpha
@@ -1625,7 +1758,6 @@ class DoublyTruncatedPowerLaw(Distribution):
             delta_eq_neg1 = 10e-4
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
-            eq_neg1_alpha = jnp.where(jnp.not_equal(alpha, 0.0), alpha, -1.0)
 
             primal_out = f(*primals)
 
@@ -1635,9 +1767,10 @@ class DoublyTruncatedPowerLaw(Distribution):
                 one_more_alpha = 1.0 + alpha
                 low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
+                # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
                 return jnp.reciprocal(one_more_alpha) + (
-                    low_pow_one_more_alpha * log_low
-                    - high_pow_one_more_alpha * log_high
+                    low_pow_log_low - high_pow_one_more_alpha * log_high
                 ) / (high_pow_one_more_alpha - low_pow_one_more_alpha)
 
             # Alpha tangent
@@ -1653,27 +1786,22 @@ class DoublyTruncatedPowerLaw(Distribution):
                 * 0.5,
             )
 
-            # High and low tangents for alpha unequal -1
+            # High and low tangents for alpha unequal -1, i.e. the derivatives of
+            # -log(high^(1 + alpha) - low^(1 + alpha))
             one_more_alpha = 1.0 + neq_neg1_alpha
-            low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
-            high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
-            change_sq = jnp.square(high_pow_one_more_alpha - low_pow_one_more_alpha)
-            low_tangent_neq_neg1_common = (
-                jnp.square(one_more_alpha) * jnp.power(x, neq_neg1_alpha) / change_sq
+            change = jnp.power(high, one_more_alpha) - jnp.power(low, one_more_alpha)
+            low_tangent_neq_neg1 = (
+                one_more_alpha * jnp.power(low, neq_neg1_alpha) / change
             )
-            low_tangent_neq_neg1 = low_tangent_neq_neg1_common * jnp.power(
-                low, neq_neg1_alpha
-            )
-            high_tangent_neq_neg1 = low_tangent_neq_neg1_common * jnp.power(
-                high, neq_neg1_alpha
+            high_tangent_neq_neg1 = (
+                -one_more_alpha * jnp.power(high, neq_neg1_alpha) / change
             )
 
-            # High and low tangents for alpha equal -1
-            low_tangent_eq_neg1_common = jnp.power(x, eq_neg1_alpha) / jnp.square(
-                log_high - log_low
-            )
-            low_tangent_eq_neg1 = low_tangent_eq_neg1_common / low
-            high_tangent_eq_neg1 = -low_tangent_eq_neg1_common / high
+            # High and low tangents for alpha equal -1, i.e. the derivatives of
+            # -log(log(high) - log(low))
+            log_change = log_high - log_low
+            low_tangent_eq_neg1 = jnp.reciprocal(low * log_change)
+            high_tangent_eq_neg1 = -jnp.reciprocal(high * log_change)
 
             # High and low tangents
             low_tangent = jnp.where(
@@ -1685,7 +1813,7 @@ class DoublyTruncatedPowerLaw(Distribution):
 
             # Final tangents
             tangent_out = (
-                alpha / x * x_t
+                jnp.divide(alpha, x) * x_t
                 + alpha_tangent * alpha_t
                 + low_tangent * low_t
                 + high_tangent * high_t
@@ -1714,6 +1842,8 @@ class DoublyTruncatedPowerLaw(Distribution):
 
         @jax.custom_jvp
         def f(x: ArrayLike, alpha: ArrayLike, low: ArrayLike, high: ArrayLike) -> Array:
+            # 0 below the support and 1 above it, also for x < 0
+            x = jnp.clip(x, low, high)
             neq_neg1_mask = jnp.not_equal(alpha, -1.0)
             neq_neg1_alpha = jnp.where(neq_neg1_mask, alpha, 0.0)
 
@@ -1725,7 +1855,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 )
 
             def cdf_when_alpha_eq_neg1() -> Array:
-                return jnp.log(x / low) / jnp.log(high / low)
+                return (jnp.log(x) - jnp.log(low)) / (jnp.log(high) - jnp.log(low))
 
             cdf_val = jnp.where(
                 neq_neg1_mask,
@@ -1741,6 +1871,12 @@ class DoublyTruncatedPowerLaw(Distribution):
         ) -> tuple[Array, Array]:
             x, alpha, low, high = primals
             x_t, alpha_t, low_t, high_t = tangents
+
+            # The cdf is constant (0 or 1) outside of the support, so its tangent
+            # is masked below. Evaluate the coefficients at `high` there to keep
+            # `log(x)` finite for `x <= 0`.
+            in_support = jnp.logical_and(x >= low, x <= high)
+            x = jnp.where(in_support, x, high)
 
             log_low = jnp.log(low)
             log_high = jnp.log(high)
@@ -1765,15 +1901,15 @@ class DoublyTruncatedPowerLaw(Distribution):
                 low_pow_one_more_alpha = jnp.power(low, one_more_alpha)
                 high_pow_one_more_alpha = jnp.power(high, one_more_alpha)
                 x_pow_one_more_alpha = jnp.power(x, one_more_alpha)
-                term1 = (
-                    x_pow_one_more_alpha * log_x - low_pow_one_more_alpha * log_low
-                ) / (high_pow_one_more_alpha - low_pow_one_more_alpha)
+                # t^(1 + alpha) * log(t) -> 0 as t -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
+                x_pow_log_x = _xlogy_zero_at_zero(x_pow_one_more_alpha, x)
+                term1 = (x_pow_log_x - low_pow_log_low) / (
+                    high_pow_one_more_alpha - low_pow_one_more_alpha
+                )
                 term2 = (
                     (x_pow_one_more_alpha - low_pow_one_more_alpha)
-                    * (
-                        high_pow_one_more_alpha * log_high
-                        - low_pow_one_more_alpha * log_low
-                    )
+                    * (high_pow_one_more_alpha * log_high - low_pow_log_low)
                 ) / jnp.square(high_pow_one_more_alpha - low_pow_one_more_alpha)
                 return term1 - term2
 
@@ -1811,24 +1947,35 @@ class DoublyTruncatedPowerLaw(Distribution):
                 return -(log_x - log_low) / (jnp.square(log_high - log_low) * high)
 
             # Including approximation for alpha = -1
+            x_tangent = jnp.where(
+                neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()
+            )
+            alpha_tangent = jnp.where(
+                neq_neg1_mask,
+                alpha_neq_neg1(neq_neg1_alpha),
+                (
+                    alpha_neq_neg1(alpha - delta_eq_neg1)
+                    + alpha_neq_neg1(alpha + delta_eq_neg1)
+                )
+                * 0.5,
+            )
+            low_tangent = jnp.where(
+                neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1()
+            )
+            high_tangent = jnp.where(
+                neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
+            )
+
+            # Mask the coefficients rather than their sum: a coefficient can be
+            # infinite (e.g. the one of `low` at `low = 0`), and inf * 0 is NaN.
+            def mask(coefficient: Array) -> Array:
+                return jnp.where(in_support, coefficient, 0.0)
+
             tangent_out = (
-                jnp.where(neq_neg1_mask, x_neq_neg1(neq_neg1_alpha), x_eq_neg1()) * x_t
-                + jnp.where(
-                    neq_neg1_mask,
-                    alpha_neq_neg1(neq_neg1_alpha),
-                    (
-                        alpha_neq_neg1(alpha - delta_eq_neg1)
-                        + alpha_neq_neg1(alpha + delta_eq_neg1)
-                    )
-                    * 0.5,
-                )
-                * alpha_t
-                + jnp.where(neq_neg1_mask, low_neq_neg1(neq_neg1_alpha), low_eq_neg1())
-                * low_t
-                + jnp.where(
-                    neq_neg1_mask, high_neq_neg1(neq_neg1_alpha), high_eq_neg1()
-                )
-                * high_t
+                mask(x_tangent) * x_t
+                + mask(alpha_tangent) * alpha_t
+                + mask(low_tangent) * low_t
+                + mask(high_tangent) * high_t
             )
 
             return primal_out, tangent_out
@@ -1867,7 +2014,7 @@ class DoublyTruncatedPowerLaw(Distribution):
                 )
 
             def icdf_alpha_eq_neg1() -> Array:
-                return jnp.power(high / low, q) * low
+                return jnp.power(jnp.divide(high, low), q) * low
 
             icdf_val = jnp.where(
                 neq_neg1_mask,
@@ -1916,13 +2063,11 @@ class DoublyTruncatedPowerLaw(Distribution):
                     high_pow_one_more_alpha - low_pow_one_more_alpha
                 )
                 term1 = jnp.power(factor0, jnp.reciprocal(one_more_alpha))
+                # a^(1 + alpha) * log(a) -> 0 as a -> 0 for alpha > -1
+                low_pow_log_low = _xlogy_zero_at_zero(low_pow_one_more_alpha, low)
                 term2 = (
-                    low_pow_one_more_alpha * log_low
-                    + x
-                    * (
-                        high_pow_one_more_alpha * log_high
-                        - low_pow_one_more_alpha * log_low
-                    )
+                    low_pow_log_low
+                    + x * (high_pow_one_more_alpha * log_high - low_pow_log_low)
                 ) / (one_more_alpha * factor0)
                 term3 = jnp.log(factor0) / jnp.square(one_more_alpha)
                 return term1 * (term2 - term3)
@@ -1998,7 +2143,9 @@ class DoublyTruncatedPowerLaw(Distribution):
     ) -> Array:
         assert is_prng_key(key)
         assert key is not None
-        u = random.uniform(key, sample_shape + self.batch_shape)
+        # avoid u = 0, where the icdf gradients are 0 / 0 at low = 0
+        finfo = jnp.finfo(jnp.result_type(float))
+        u = random.uniform(key, sample_shape + self.batch_shape, minval=finfo.tiny)
         samples = self.icdf(u)
         return samples
 

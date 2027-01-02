@@ -26,13 +26,13 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
 
 import numpy as np
 
 import jax
 from jax import Array, lax, vmap
-from jax.experimental.sparse import BCOO
 from jax.lax import scan
 import jax.nn as nn
 import jax.numpy as jnp
@@ -45,6 +45,7 @@ from jax.scipy.special import (
     expit,
     gammainc,
     gammaln,
+    log_ndtr,
     logit,
     multigammaln,
     ndtr,
@@ -81,6 +82,7 @@ from numpyro.distributions.util import (
     assert_one_of,
     betainc,
     betaincinv,
+    cdf_within_support,
     cholesky_of_inverse,
     gammaincinv,
     lazy_property,
@@ -88,6 +90,7 @@ from numpyro.distributions.util import (
     multidigamma,
     promote_shapes,
     signed_stick_breaking_tril,
+    studentt_log_cdf,
     tri_logabsdet,
     validate_sample,
     vec_to_tril_matrix,
@@ -349,7 +352,7 @@ class Beta(Distribution):
         2-category :math:`\mathrm{Dirichlet}(\alpha, \beta)`, this method samples from
         the Dirichlet and slices the first component.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -386,17 +389,21 @@ class Beta(Distribution):
         safe_log_prob = self._dirichlet.log_prob(safe_dirichlet_value)
 
         # At boundaries, compute correct forward value using xlogy (handles 0*log(0)=0)
-        # Use stop_gradient so gradients come only from safe_log_prob
+        # Stop gradients on the inputs so this branch is never differentiated and
+        # gradients come only from safe_log_prob. Differentiating it would run
+        # xlogy's JVP at 0/0, which raises ZeroDivisionError in JAX 0.12.2 when both
+        # arguments are Python floats.
+        concentration1, concentration0, value = jax.lax.stop_gradient(
+            (self.concentration1, self.concentration0, value)
+        )
         correct_value = (
-            xlogy(self.concentration1 - 1.0, value)
-            + xlogy(self.concentration0 - 1.0, 1.0 - value)
-            - betaln(self.concentration1, self.concentration0)
+            xlogy(concentration1 - 1.0, value)
+            + xlogy(concentration0 - 1.0, 1.0 - value)
+            - betaln(concentration1, concentration0)
         )
 
         # Apply correction at boundaries, return safe value elsewhere
-        return jnp.where(
-            is_boundary, jax.lax.stop_gradient(correct_value), safe_log_prob
-        )
+        return jnp.where(is_boundary, correct_value, safe_log_prob)
 
     @property
     def mean(self) -> Array:
@@ -419,6 +426,7 @@ class Beta(Distribution):
             self.concentration1 * self.concentration0 / (total**2 * (total + 1))
         )
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function using the regularized incomplete beta function.
 
@@ -499,7 +507,7 @@ class Cauchy(Distribution):
     ) -> Array:
         r"""Generates samples using the inverse CDF method via :func:`~jax.random.cauchy`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -655,7 +663,7 @@ class Dirichlet(Distribution):
     ) -> Array:
         r"""Generates samples using :func:`~jax.random.dirichlet`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -701,7 +709,9 @@ class Dirichlet(Distribution):
 
         where :math:`\alpha_0 = \sum_{j=1}^K\alpha_j`,
         """
-        return self.concentration / jnp.sum(self.concentration, axis=-1, keepdims=True)
+        return jnp.divide(
+            self.concentration, jnp.sum(self.concentration, axis=-1, keepdims=True)
+        )
 
     @property
     def variance(self) -> Array:
@@ -946,7 +956,7 @@ class Exponential(Distribution):
         r"""Generates samples by scaling standard exponential draws by the
         inverse rate: :math:`X = E / \lambda`, where :math:`E \sim \mathrm{Exp}(1)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -989,6 +999,7 @@ class Exponential(Distribution):
         """
         return jnp.reciprocal(self.rate**2)
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1100,6 +1111,7 @@ class Gamma(Distribution):
         """
         return self.concentration / jnp.power(self.rate, 2)
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""If :math:`X \sim \mathrm{Gamma}(\alpha, \lambda)`, then
 
@@ -1455,7 +1467,7 @@ class GaussianRandomWalk(Distribution):
             X_t = \sigma \sum_{s=0}^{t} \epsilon_s, \qquad
             \epsilon_s \sim \mathcal{N}(0, 1).
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1568,7 +1580,7 @@ class HalfCauchy(Distribution):
         r"""Generates samples by folding a Cauchy draw:
         :math:`X = |Y|` where :math:`Y \sim \mathrm{Cauchy}(0, \sigma)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1592,6 +1604,7 @@ class HalfCauchy(Distribution):
         """
         return self._cauchy.log_prob(value) + jnp.log(2)
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1678,7 +1691,7 @@ class HalfNormal(Distribution):
         r"""Generates samples by folding a Normal draw:
         :math:`X = |Y|` where :math:`Y \sim \mathcal{N}(0, \sigma^2)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -1702,6 +1715,7 @@ class HalfNormal(Distribution):
         """
         return self._normal.log_prob(value) + jnp.log(2)
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative distribution function.
 
@@ -1803,6 +1817,8 @@ class InverseGamma(TransformedDistribution):
         super(InverseGamma, self).__init__(
             base_dist, PowerTransform(-1.0), validate_args=validate_args
         )
+
+    cdf = cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -1940,6 +1956,7 @@ class Gompertz(Distribution):
             - self.concentration * jnp.expm1(scaled_value)
         )
 
+    @partial(cdf_within_support, safe_value=lambda self: 1 / self.rate)
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative Distribution Function (CDF) of the Gompertz distribution:
 
@@ -2127,12 +2144,6 @@ class Kumaraswamy(Distribution):
     }
     reparametrized_params = ["concentration1", "concentration0"]
     support = constraints.unit_interval
-    # XXX: This flag is used to approximate the Taylor expansion
-    # of KL(Kumaraswamy||Beta) following
-    # https://arxiv.org/abs/1605.06197 Formula (12)
-    # We follow the paper and set this to 10 but to get more precise KL,
-    # we can set this flag to 1000.
-    KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 10
 
     def __init__(
         self,
@@ -2355,7 +2366,7 @@ class Laplace(Distribution):
         .. math::
             H(X) = \ln(2 b) + 1
         """
-        return jnp.log(2 * self.scale) + 1
+        return jnp.broadcast_to(jnp.log(2 * self.scale) + 1, self.batch_shape)
 
 
 class LKJ(TransformedDistribution):
@@ -2736,6 +2747,8 @@ class LogNormal(TransformedDistribution):
             base_dist, ExpTransform(), validate_args=validate_args
         )
 
+    cdf = cdf_within_support(TransformedDistribution.cdf)
+
     @property
     def mean(self) -> Array:
         r"""Mean of the Log-Normal distribution:
@@ -2941,6 +2954,8 @@ class LogUniform(TransformedDistribution):
     @constraints.dependent_property(is_discrete=False, event_dim=0)
     def support(self) -> constraints.Constraint:
         return constraints.interval(self.low, self.high)
+
+    cdf = cdf_within_support(TransformedDistribution.cdf)
 
     @property
     def mean(self) -> Array:
@@ -3415,11 +3430,17 @@ class MultivariateNormal(Distribution):
         """
         (n,) = self.event_shape
         half_log_det = tri_logabsdet(self.scale_tril)
-        return n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det
+        return jnp.broadcast_to(
+            n * (jnp.log(2 * np.pi) + 1) / 2 + half_log_det, self.batch_shape
+        )
 
 
 def _is_sparse(A):
-    from scipy import sparse
+    # scipy is optional since jax 0.12.2; without it, A cannot be a scipy sparse matrix.
+    try:
+        from scipy import sparse
+    except ImportError:
+        return False
 
     return sparse.issparse(A)
 
@@ -3654,6 +3675,9 @@ class CAR(Distribution):
         adj_matrix = self.adj_matrix
 
         if self.is_sparse:
+            # jax.experimental.sparse imports scipy, no longer a jax dependency.
+            from jax.experimental.sparse import BCOO
+
             D = np.asarray(adj_matrix.sum(axis=-1)).squeeze(axis=-1)
             D_rsqrt = D ** (-0.5)
 
@@ -3812,7 +3836,8 @@ class MultivariateStudentT(Distribution):
             scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
         )
         event_shape = jnp.shape(self.scale_tril)[-1:]
-        self._chi2 = Chi2(self.df)
+        # Broadcast df so that batch elements do not share the draws of `_chi2`.
+        self._chi2 = Chi2(jnp.broadcast_to(self.df, batch_shape))
         super(MultivariateStudentT, self).__init__(
             batch_shape=batch_shape,
             event_shape=event_shape,
@@ -3938,6 +3963,319 @@ class MultivariateStudentT(Distribution):
         """
         event_shape = (scale_tril[-1],)
         batch_shape = lax.broadcast_shapes(df, loc[:-1], scale_tril[:-2])
+        return batch_shape, event_shape
+
+
+def _scaled_skewness(scale_tril: ArrayLike, skewness: ArrayLike) -> Array:
+    r"""Skewness of a skew-elliptical distribution in the units of the data,
+    :math:`\omega^{-1} \alpha`."""
+    scale = jnp.sqrt(jnp.sum(jnp.square(scale_tril), axis=-1))
+    return jnp.asarray(skewness) / scale
+
+
+def _whitened_skewness(
+    scale_tril: ArrayLike, skewness: ArrayLike
+) -> tuple[Array, Array]:
+    r"""The pair :math:`\lambda = L^\top \omega^{-1} \alpha` and
+    :math:`r = \sqrt{1 + \lambda^\top \lambda}`, where :math:`r` keeps a trailing
+    dimension of size 1."""
+    scaled = _scaled_skewness(scale_tril, skewness)
+    lam = jnp.einsum("...ji,...j->...i", scale_tril, scaled)
+    r = jnp.sqrt(1.0 + jnp.sum(jnp.square(lam), axis=-1, keepdims=True))
+    return lam, r
+
+
+def _sample_whitened_skew_normal(
+    key: jax.Array, scale_tril: ArrayLike, skewness: ArrayLike, shape: tuple[int, ...]
+) -> Array:
+    r"""Draw :math:`Z` such that :math:`L Z` is multivariate skew-normal with
+    location zero. `shape` is the full shape of the result, so that every batch
+    element gets its own draw."""
+    key_skew, key_normal = random.split(key)
+    u0 = jnp.abs(random.normal(key_skew, shape=shape[:-1] + (1,)))
+    u1 = random.normal(key_normal, shape=shape)
+    lam, r = _whitened_skewness(scale_tril, skewness)
+    # Dividing by r first keeps every factor bounded for large skewness.
+    direction = lam / r
+    projection = jnp.sum(direction * u1, axis=-1, keepdims=True)
+    return u1 + direction * (u0 - projection * (r / (1.0 + r)))
+
+
+class SkewMultivariateStudentT(Distribution):
+    r"""Multivariate skew-t distribution on :math:`\mathbb{R}^d` [1] with degrees
+    of freedom :math:`\nu > 0`, location :math:`\xi`, positive definite scale
+    matrix :math:`\Omega = L L^\top`, given by its lower Cholesky factor
+    :attr:`scale_tril`, and skewness (slant) vector
+    :math:`\alpha \in \mathbb{R}^d`. It is the distribution of
+    :math:`\xi + Z / \sqrt{V / \nu}` where :math:`Z` follows
+    :class:`SkewMultivariateNormal` with location zero, scale matrix
+    :math:`\Omega` and skewness :math:`\alpha`, independent of
+    :math:`V \sim \chi^2(\nu)`.
+
+    The Probability Density Function (PDF) is:
+
+    .. math::
+        f(x ; \nu, \xi, \Omega, \alpha) =
+        2 \, t_d(x ; \nu, \xi, \Omega) \,
+        T_{\nu + d}\left(\alpha^\top \omega^{-1} (x - \xi)
+        \sqrt{\frac{\nu + d}{\nu + Q(x)}}\right),
+        \quad x \in \mathbb{R}^d
+
+    where :math:`t_d(\cdot ; \nu, \xi, \Omega)` is the density of
+    :class:`MultivariateStudentT`, :math:`T_{\nu + d}` is the cumulative
+    distribution function of the standard Student's t-distribution with
+    :math:`\nu + d` degrees of freedom,
+    :math:`Q(x) = (x - \xi)^\top \Omega^{-1} (x - \xi)` and
+    :math:`\omega = \mathrm{diag}(\sqrt{\Omega_{11}}, \ldots, \sqrt{\Omega_{dd}})`.
+    Setting :math:`\alpha = 0` recovers :class:`MultivariateStudentT`, and
+    :math:`\nu \to \infty` gives :class:`SkewMultivariateNormal`.
+
+    The moments and the sampler are expressed through the whitened skewness
+
+    .. math::
+        \lambda = L^\top \omega^{-1} \alpha, \quad
+        r = \sqrt{1 + \lambda^\top \lambda}.
+
+    .. note:: :math:`\xi` and :math:`\Omega` are not the mean and the covariance;
+        see :attr:`mean` and :attr:`covariance_matrix`. The entries of
+        :math:`\alpha` are not the skewness coefficients (standardized third
+        moments) of the marginals.
+
+    **References:**
+
+    1. *Distributions generated by perturbation of symmetry with emphasis on a
+       multivariate skew t-distribution*, A. Azzalini and A. Capitanio (2003),
+       Journal of the Royal Statistical Society: Series B 65(2), 367-389.
+       https://doi.org/10.1111/1467-9868.00391
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax.numpy as jnp
+        >>> from numpyro.distributions import SkewMultivariateStudentT
+        >>> d = SkewMultivariateStudentT(
+        ...     df=5.0,
+        ...     loc=jnp.zeros(2),
+        ...     scale_tril=jnp.array([[1.0, 0.0], [0.5, 1.0]]),
+        ...     skewness=jnp.array([4.0, -1.0]),
+        ... )
+        >>> d.log_prob(jnp.ones((5, 2))).shape
+        (5,)
+    """
+
+    arg_constraints = {
+        "df": constraints.positive,
+        "loc": constraints.real_vector,
+        "scale_tril": constraints.lower_cholesky,
+        "skewness": constraints.real_vector,
+    }
+    support = constraints.real_vector
+    reparametrized_params = ["df", "loc", "scale_tril", "skewness"]
+
+    def __init__(
+        self,
+        df: ArrayLike,
+        loc: ArrayLike = 0.0,
+        scale_tril: Optional[ArrayLike] = None,
+        skewness: Optional[ArrayLike] = None,
+        *,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        r"""
+        :param df: Degrees of freedom :math:`\nu > 0`.
+        :param loc: Location vector :math:`\xi`. A scalar is promoted to a vector
+            of length 1. Defaults to ``0.0``.
+        :param scale_tril: Lower Cholesky factor :math:`L` of the scale matrix
+            :math:`\Omega` (required).
+        :param skewness: Skewness vector :math:`\alpha` (required).
+        :param validate_args: If True, enforce domain constraints during
+            initialization.
+        """
+        assert scale_tril is not None
+        assert skewness is not None
+        if jnp.ndim(loc) == 0:
+            (loc,) = promote_shapes(loc, shape=(1,))
+        batch_shape = lax.broadcast_shapes(
+            jnp.shape(df),
+            jnp.shape(loc)[:-1],
+            jnp.shape(scale_tril)[:-2],
+            jnp.shape(skewness)[:-1],
+        )
+        event_shape = jnp.shape(scale_tril)[-1:]
+        assert jnp.shape(skewness)[-1:] == event_shape
+        (self.df,) = promote_shapes(df, shape=batch_shape)
+        (self.loc,) = promote_shapes(loc, shape=batch_shape + jnp.shape(loc)[-1:])
+        (self.scale_tril,) = promote_shapes(
+            scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
+        )
+        (self.skewness,) = promote_shapes(
+            skewness, shape=batch_shape + jnp.shape(skewness)[-1:]
+        )
+        super(SkewMultivariateStudentT, self).__init__(
+            batch_shape=batch_shape,
+            event_shape=event_shape,
+            validate_args=validate_args,
+        )
+
+    def _mean_shift(self, df: Array) -> Array:
+        r"""Offset of the mean from :attr:`loc`, for :math:`\nu > 1`."""
+        lam, r = _whitened_skewness(self.scale_tril, self.skewness)
+        # Gamma((df - 1) / 2) / Gamma(df / 2) through `betaln`, which stays
+        # accurate for large df where a difference of `gammaln` does not.
+        factor = jnp.sqrt(df) * jnp.exp(betaln(0.5 * (df - 1), 0.5)) / jnp.pi
+        return factor[..., None] * _batch_mv(jnp.asarray(self.scale_tril), lam / r)
+
+    def sample(
+        self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
+    ) -> Array:
+        r"""Draw samples via the scale-mixture representation
+
+        .. math::
+            X = \xi + \sqrt{\frac{\nu}{V}} \, L
+            \left(\frac{\lambda}{r} |U_0| +
+            \left(I_d - \frac{\lambda \lambda^\top}{r (1 + r)}\right) U_1\right)
+
+        with independent :math:`V \sim \chi^2(\nu)`,
+        :math:`U_0 \sim \mathrm{Normal}(0, 1)` and
+        :math:`U_1 \sim \mathrm{Normal}(0, I_d)`.
+
+        :param key: A JAX PRNG key.
+        :param sample_shape: Sample dimensions to prepend to the batch shape.
+        :return: Samples from the multivariate skew-t distribution.
+        """
+        assert is_prng_key(key)
+        assert key is not None
+        key_normal, key_chi2 = random.split(key)
+        z = _sample_whitened_skew_normal(
+            key_normal, self.scale_tril, self.skewness, sample_shape + self.shape()
+        )
+        # Expand df so that every batch element gets its own mixing variable.
+        df = jnp.broadcast_to(self.df, self.batch_shape)
+        chi2 = Chi2(df).sample(key_chi2, sample_shape)
+        y = z * jnp.sqrt(df / chi2)[..., None]
+        return self.loc + _batch_mv(jnp.asarray(self.scale_tril), y)
+
+    @validate_sample
+    def log_prob(self, value: ArrayLike) -> Array:
+        r"""Evaluate the log probability density function at ``value``:
+
+        .. math::
+            \ln f(x ; \nu, \xi, \Omega, \alpha) =
+            \ln 2 + \ln t_d(x ; \nu, \xi, \Omega)
+            + \ln T_{\nu + d}\left(\alpha^\top \omega^{-1} (x - \xi)
+            \sqrt{\frac{\nu + d}{\nu + Q(x)}}\right)
+
+        The last term is computed on the log scale, so the density and its
+        gradients stay finite where :math:`T_{\nu + d}` underflows.
+
+        :param value: Point :math:`x \in \mathbb{R}^d` at which to evaluate the
+            log PDF.
+        :return: Log probability density evaluated under the multivariate skew-t
+            distribution.
+        """
+        d = self.event_shape[0]
+        diff = value - self.loc
+        # `_batch_mahalanobis` needs `diff` to carry the batch shape of `scale_tril`
+        # (#2412). `batch_shape` is static, so it is stale under `vmap`.
+        diff = jnp.broadcast_to(
+            diff,
+            lax.broadcast_shapes(jnp.shape(diff), jnp.shape(self.scale_tril)[:-1]),
+        )
+        M = _batch_mahalanobis(self.scale_tril, diff)
+        # Gamma((df + d) / 2) / Gamma(df / 2) through `betaln`, see `_mean_shift`.
+        normalize_term = (
+            tri_logabsdet(self.scale_tril)
+            + 0.5 * d * jnp.log(self.df * jnp.pi)
+            + betaln(0.5 * self.df, 0.5 * d)
+            - gammaln(0.5 * d)
+        )
+        log_t = -0.5 * (self.df + d) * jnp.log1p(M / self.df) - normalize_term
+        skew_arg = jnp.sum(
+            _scaled_skewness(self.scale_tril, self.skewness) * diff, axis=-1
+        ) * jnp.sqrt((self.df + d) / (self.df + M))
+        return jnp.log(2.0) + log_t + studentt_log_cdf(self.df + d, skew_arg)
+
+    @property
+    def covariance_matrix(self) -> Array:
+        r"""Covariance matrix of the multivariate skew-t distribution:
+
+        .. math::
+            \mathrm{Cov}(X) = \frac{\nu}{\nu - 2} \Omega - m m^\top,
+            \quad \nu > 2
+
+        where :math:`m = \mathbb{E}[X] - \xi`. For :math:`\nu \leq 2`, the diagonal
+        follows :attr:`variance` and the other entries are ``nan``.
+
+        .. note:: This is the covariance of the distribution, unlike
+            ``MultivariateStudentT.covariance_matrix``, which returns the scale
+            matrix :math:`\Omega = L L^\top`. The two therefore differ even for
+            :math:`\alpha = 0`.
+        """
+        safe_df = jnp.where(self.df > 2, self.df, 3.0)
+        shift = self._mean_shift(safe_df)
+        scale_matrix = jnp.matmul(
+            self.scale_tril, jnp.swapaxes(self.scale_tril, -1, -2)
+        )
+        cov = (safe_df / (safe_df - 2))[..., None, None] * scale_matrix - (
+            shift[..., :, None] * shift[..., None, :]
+        )
+        df = jnp.expand_dims(self.df, (-1, -2))
+        is_diagonal = jnp.eye(self.event_shape[0], dtype=bool)
+        undefined = jnp.where(is_diagonal & (df > 1), jnp.inf, jnp.nan)
+        return jnp.broadcast_to(
+            jnp.where(df > 2, cov, undefined),
+            self.batch_shape + self.event_shape + self.event_shape,
+        )
+
+    @property
+    def mean(self) -> Array:
+        r"""Mean of the multivariate skew-t distribution:
+
+        .. math::
+            \mathbb{E}[X] = \xi + \sqrt{\frac{\nu}{\pi}} \,
+            \frac{\Gamma\left(\frac{\nu - 1}{2}\right)}
+            {\Gamma\left(\frac{\nu}{2}\right)} \, \frac{L \lambda}{r},
+            \quad \nu > 1
+
+        Returns ``inf`` for :math:`\nu \leq 1`, where the mean is undefined
+        (matching :class:`MultivariateStudentT`).
+        """
+        safe_df = jnp.where(self.df > 1, self.df, 2.0)
+        mean = self.loc + self._mean_shift(safe_df)
+        return jnp.broadcast_to(
+            jnp.where(jnp.expand_dims(self.df, -1) > 1, mean, jnp.inf), self.shape()
+        )
+
+    @property
+    def variance(self) -> Array:
+        r"""Variance (diagonal of :attr:`covariance_matrix`) of the multivariate
+        skew-t distribution:
+
+        .. math::
+            \mathrm{Var}(X_i) = \frac{\nu}{\nu - 2} \Omega_{ii} - m_i^2,
+            \quad \nu > 2
+
+        where :math:`m = \mathbb{E}[X] - \xi`. Returns ``nan`` for
+        :math:`\nu \leq 1` and ``inf`` for :math:`1 < \nu \leq 2`.
+        """
+        df = jnp.expand_dims(self.df, -1)
+        safe_df = jnp.where(self.df > 2, self.df, 3.0)
+        var = jnp.sum(jnp.square(self.scale_tril), axis=-1) * (safe_df / (safe_df - 2))[
+            ..., None
+        ] - jnp.square(self._mean_shift(safe_df))
+        var = jnp.where(df > 2, var, jnp.inf)
+        var = jnp.where(df <= 1, jnp.nan, var)
+        return jnp.broadcast_to(var, self.shape())
+
+    @classmethod
+    def infer_shapes(cls, df, loc, scale_tril, skewness):
+        r"""Infer the batch and event shapes from the shapes of the arguments.
+
+        :return: A tuple ``(batch_shape, event_shape)``.
+        """
+        event_shape = (scale_tril[-1],)
+        batch_shape = lax.broadcast_shapes(df, loc[:-1], scale_tril[:-2], skewness[:-1])
         return batch_shape, event_shape
 
 
@@ -4088,7 +4426,7 @@ class LowRankMultivariateNormal(Distribution):
 
     @property
     def mean(self) -> Array:
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape + self.event_shape)
 
     @lazy_property
     def variance(self) -> Array:
@@ -4215,7 +4553,7 @@ class Normal(Distribution):
         r"""Generates samples via the reparameterization trick:
         :math:`X = \mu + \sigma \epsilon`, where :math:`\epsilon \sim \mathcal{N}(0,1)`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -4368,6 +4706,8 @@ class Pareto(TransformedDistribution):
         ]
         super(Pareto, self).__init__(base_dist, transforms, validate_args=validate_args)
 
+    cdf = cdf_within_support(TransformedDistribution.cdf)
+
     @property
     def mean(self) -> Array:
         # mean is inf for alpha <= 1
@@ -4437,6 +4777,8 @@ class RelaxedBernoulliLogits(TransformedDistribution):
         transforms: list[Transform] = [SigmoidTransform()]
         super().__init__(base_dist, transforms, validate_args=validate_args)
 
+    cdf = cdf_within_support(TransformedDistribution.cdf)
+
 
 def RelaxedBernoulli(
     temperature: ArrayLike,
@@ -4465,6 +4807,229 @@ def RelaxedBernoulli(
     elif logits is None:
         raise ValueError("One of `probs` or `logits` must be specified.")
     return RelaxedBernoulliLogits(temperature, logits, validate_args=validate_args)
+
+
+class SkewMultivariateNormal(Distribution):
+    r"""Multivariate skew-normal distribution on :math:`\mathbb{R}^d` [1, 2] with
+    location :math:`\xi`, positive definite scale matrix
+    :math:`\Omega = L L^\top`, given by its lower Cholesky factor
+    :attr:`scale_tril`, and skewness (slant) vector
+    :math:`\alpha \in \mathbb{R}^d`.
+
+    The Probability Density Function (PDF) is:
+
+    .. math::
+        f(x ; \xi, \Omega, \alpha) =
+        2 \, \phi_d(x ; \xi, \Omega) \,
+        \Phi\left(\alpha^\top \omega^{-1} (x - \xi)\right),
+        \quad x \in \mathbb{R}^d
+
+    where :math:`\phi_d(\cdot ; \xi, \Omega)` is the density of
+    :class:`MultivariateNormal`, :math:`\Phi` is the standard normal cumulative
+    distribution function and
+    :math:`\omega = \mathrm{diag}(\sqrt{\Omega_{11}}, \ldots, \sqrt{\Omega_{dd}})`.
+    Setting :math:`\alpha = 0` recovers :class:`MultivariateNormal`, and
+    :math:`d = 1` gives the univariate skew-normal distribution.
+
+    The moments and the sampler are expressed through the whitened skewness
+
+    .. math::
+        \lambda = L^\top \omega^{-1} \alpha, \quad
+        r = \sqrt{1 + \lambda^\top \lambda}.
+
+    .. note:: :math:`\xi` and :math:`\Omega` are not the mean and the covariance
+        unless :math:`\alpha = 0`; see :attr:`mean` and
+        :attr:`covariance_matrix`. The entries of :math:`\alpha` are not the
+        skewness coefficients (standardized third moments) of the marginals.
+
+    **References:**
+
+    1. *The multivariate skew-normal distribution*,
+       A. Azzalini and A. Dalla Valle (1996), Biometrika 83(4), 715-726.
+       https://doi.org/10.1093/biomet/83.4.715
+    2. *Statistical applications of the multivariate skew normal distribution*,
+       A. Azzalini and A. Capitanio (1999), Journal of the Royal Statistical
+       Society: Series B 61(3), 579-602.
+       https://doi.org/10.1111/1467-9868.00194
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax.numpy as jnp
+        >>> from numpyro.distributions import SkewMultivariateNormal
+        >>> d = SkewMultivariateNormal(
+        ...     loc=jnp.zeros(2),
+        ...     scale_tril=jnp.array([[1.0, 0.0], [0.5, 1.0]]),
+        ...     skewness=jnp.array([4.0, -1.0]),
+        ... )
+        >>> d.log_prob(jnp.ones((5, 2))).shape
+        (5,)
+    """
+
+    arg_constraints = {
+        "loc": constraints.real_vector,
+        "scale_tril": constraints.lower_cholesky,
+        "skewness": constraints.real_vector,
+    }
+    support = constraints.real_vector
+    reparametrized_params = ["loc", "scale_tril", "skewness"]
+
+    def __init__(
+        self,
+        loc: ArrayLike = 0.0,
+        scale_tril: Optional[ArrayLike] = None,
+        skewness: Optional[ArrayLike] = None,
+        *,
+        validate_args: Optional[bool] = None,
+    ) -> None:
+        r"""
+        :param loc: Location vector :math:`\xi`. A scalar is promoted to a vector
+            of length 1. Defaults to ``0.0``.
+        :param scale_tril: Lower Cholesky factor :math:`L` of the scale matrix
+            :math:`\Omega` (required).
+        :param skewness: Skewness vector :math:`\alpha` (required).
+        :param validate_args: If True, enforce domain constraints during
+            initialization.
+        """
+        assert scale_tril is not None
+        assert skewness is not None
+        if jnp.ndim(loc) == 0:
+            (loc,) = promote_shapes(loc, shape=(1,))
+        batch_shape = lax.broadcast_shapes(
+            jnp.shape(loc)[:-1], jnp.shape(scale_tril)[:-2], jnp.shape(skewness)[:-1]
+        )
+        event_shape = jnp.shape(scale_tril)[-1:]
+        assert jnp.shape(skewness)[-1:] == event_shape
+        (self.loc,) = promote_shapes(loc, shape=batch_shape + jnp.shape(loc)[-1:])
+        (self.scale_tril,) = promote_shapes(
+            scale_tril, shape=batch_shape + jnp.shape(scale_tril)[-2:]
+        )
+        (self.skewness,) = promote_shapes(
+            skewness, shape=batch_shape + jnp.shape(skewness)[-1:]
+        )
+        super(SkewMultivariateNormal, self).__init__(
+            batch_shape=batch_shape,
+            event_shape=event_shape,
+            validate_args=validate_args,
+        )
+
+    def _mean_shift(self) -> Array:
+        r"""Offset of the mean from :attr:`loc`,
+        :math:`\sqrt{2 / \pi} \, L \lambda / r`."""
+        lam, r = _whitened_skewness(self.scale_tril, self.skewness)
+        return jnp.sqrt(2 / jnp.pi) * _batch_mv(jnp.asarray(self.scale_tril), lam / r)
+
+    def sample(
+        self, key: Optional[jax.Array], sample_shape: tuple[int, ...] = ()
+    ) -> Array:
+        r"""Draw samples via the reparameterization
+
+        .. math::
+            X = \xi + L \left(\frac{\lambda}{r} |U_0| +
+            \left(I_d - \frac{\lambda \lambda^\top}{r (1 + r)}\right) U_1\right)
+
+        with independent :math:`U_0 \sim \mathrm{Normal}(0, 1)` and
+        :math:`U_1 \sim \mathrm{Normal}(0, I_d)`. The matrix applied to
+        :math:`U_1` is the symmetric square root of
+        :math:`I_d - \lambda \lambda^\top / r^2`, so no additional Cholesky
+        factorization is needed and the map is smooth at :math:`\alpha = 0`.
+
+        :param key: A JAX PRNG key.
+        :param sample_shape: Sample dimensions to prepend to the batch shape.
+        :return: Samples from the multivariate skew-normal distribution.
+        """
+        assert is_prng_key(key)
+        assert key is not None
+        z = _sample_whitened_skew_normal(
+            key, self.scale_tril, self.skewness, sample_shape + self.shape()
+        )
+        return self.loc + _batch_mv(jnp.asarray(self.scale_tril), z)
+
+    @validate_sample
+    def log_prob(self, value: ArrayLike) -> Array:
+        r"""Evaluate the log probability density function at ``value``:
+
+        .. math::
+            \ln f(x ; \xi, \Omega, \alpha) =
+            \ln 2 + \ln \phi_d(x ; \xi, \Omega)
+            + \ln \Phi\left(\alpha^\top \omega^{-1} (x - \xi)\right)
+
+        The last term is evaluated with :func:`~jax.scipy.special.log_ndtr`, so
+        the density and its gradients stay finite where :math:`\Phi` underflows.
+
+        :param value: Point :math:`x \in \mathbb{R}^d` at which to evaluate the
+            log PDF.
+        :return: Log probability density evaluated under the multivariate
+            skew-normal distribution.
+        """
+        diff = value - self.loc
+        # `_batch_mahalanobis` needs `diff` to carry the batch shape of `scale_tril`
+        # (#2412). `batch_shape` is static, so it is stale under `vmap`.
+        diff = jnp.broadcast_to(
+            diff,
+            lax.broadcast_shapes(jnp.shape(diff), jnp.shape(self.scale_tril)[:-1]),
+        )
+        M = _batch_mahalanobis(self.scale_tril, diff)
+        normalize_term = tri_logabsdet(self.scale_tril) + 0.5 * self.event_shape[
+            0
+        ] * jnp.log(2 * jnp.pi)
+        scaled = _scaled_skewness(self.scale_tril, self.skewness)
+        skew_term = log_ndtr(jnp.sum(scaled * diff, axis=-1))
+        return jnp.log(2.0) - 0.5 * M - normalize_term + skew_term
+
+    @property
+    def covariance_matrix(self) -> Array:
+        r"""Covariance matrix of the multivariate skew-normal distribution:
+
+        .. math::
+            \mathrm{Cov}(X) = \Omega - \frac{2}{\pi r^2}
+            (L \lambda) (L \lambda)^\top
+
+        Note this is *not* the scale matrix :math:`\Omega = L L^\top`.
+        """
+        shift = self._mean_shift()
+        scale_matrix = jnp.matmul(
+            self.scale_tril, jnp.swapaxes(self.scale_tril, -1, -2)
+        )
+        return jnp.broadcast_to(
+            scale_matrix - shift[..., :, None] * shift[..., None, :],
+            self.batch_shape + self.event_shape + self.event_shape,
+        )
+
+    @property
+    def mean(self) -> Array:
+        r"""Mean of the multivariate skew-normal distribution:
+
+        .. math::
+            \mathbb{E}[X] = \xi + \sqrt{\frac{2}{\pi}} \, \frac{L \lambda}{r}
+        """
+        return jnp.broadcast_to(self.loc + self._mean_shift(), self.shape())
+
+    @property
+    def variance(self) -> Array:
+        r"""Variance (diagonal of :attr:`covariance_matrix`) of the multivariate
+        skew-normal distribution:
+
+        .. math::
+            \mathrm{Var}(X_i) = \Omega_{ii} -
+            \frac{2}{\pi r^2} (L \lambda)_i^2
+        """
+        return jnp.broadcast_to(
+            jnp.sum(jnp.square(self.scale_tril), axis=-1)
+            - jnp.square(self._mean_shift()),
+            self.shape(),
+        )
+
+    @classmethod
+    def infer_shapes(cls, loc, scale_tril, skewness):
+        r"""Infer the batch and event shapes from the shapes of the arguments.
+
+        :return: A tuple ``(batch_shape, event_shape)``.
+        """
+        event_shape = (scale_tril[-1],)
+        batch_shape = lax.broadcast_shapes(loc[:-1], scale_tril[:-2], skewness[:-1])
+        return batch_shape, event_shape
 
 
 class SoftLaplace(Distribution):
@@ -4582,7 +5147,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathbb{E}[X] = \mu
         """
-        return jnp.asarray(self.loc)
+        return jnp.broadcast_to(self.loc, self.batch_shape)
 
     @property
     def variance(self) -> Array:
@@ -4591,7 +5156,7 @@ class SoftLaplace(Distribution):
         .. math::
             \mathrm{Var}[X] = \left(\frac{\pi \sigma}{2}\right)^{2}
         """
-        return jnp.asarray((jnp.pi / 2 * self.scale) ** 2)
+        return jnp.broadcast_to((jnp.pi / 2 * self.scale) ** 2, self.batch_shape)
 
 
 class StudentT(Distribution):
@@ -4868,7 +5433,7 @@ class Uniform(Distribution):
         r"""Generates samples via :func:`~jax.random.uniform` on
         :math:`[\mathrm{low}, \mathrm{high})`.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
@@ -5020,6 +5585,7 @@ class Weibull(Distribution):
         ll -= self.concentration * jnp.log(self.scale)
         return ll
 
+    @partial(cdf_within_support, safe_value=lambda self: self.scale)
     def cdf(self, value: ArrayLike) -> Array:
         scaled_value = (value / self.scale) ** self.concentration
         # JAX's expm1 JVP uses ans + 1, which rounds to zero in the upper tail.
@@ -6185,6 +6751,10 @@ class Levy(Distribution):
         """
         return self.loc + self.scale * jnp.power(ndtri(1 - 0.5 * q), -2)
 
+    @partial(
+        cdf_within_support,
+        safe_value=lambda self: self.loc + jnp.maximum(self.scale, jnp.abs(self.loc)),
+    )
     def cdf(self, value: ArrayLike) -> Array:
         r"""The cumulative distribution function of Lévy distribution is given by,
 
@@ -6504,6 +7074,7 @@ class Dagum(Distribution):
             - (self.concentration + 1.0) * nn.softplus(a_ln_x_m_ln_b)
         )
 
+    @cdf_within_support
     def cdf(self, value: ArrayLike) -> Array:
         r"""Cumulative Distribution Function (CDF) of the Dagum distribution:
 

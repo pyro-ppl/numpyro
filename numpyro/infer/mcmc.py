@@ -3,10 +3,14 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from copy import deepcopy
 from functools import partial
+import hashlib
+import operator
 from operator import attrgetter
 import os
 import warnings
+import weakref
 
 import numpy as np
 
@@ -280,9 +284,21 @@ def _collect_and_postprocess(postprocess_fn, collect_fields, remove_sites):
 # Note: Is there a better hash key that we can use?
 def _hashable(x):
     # NOTE: When the arguments are JITed, ShapedArray is hashable.
-    if isinstance(x, (np.ndarray, jnp.ndarray)):
+    # Plain NumPy arrays are the shared copies made in `MCMC.run`: same content, same `id`.
+    # The exception is arrays inside custom objects, which are the caller's own.
+    # Other NumPy arrays are returned as is: unhashable, hence not cached.
+    if isinstance(x, jnp.ndarray) or _is_plain_array(x):
         return id(x)
     return x
+
+
+def _is_plain_array(x):
+    # The bytes miss state in object arrays (pointers) and subclasses (e.g. a mask).
+    return type(x) is np.ndarray and not x.dtype.hasobject
+
+
+# Private copies of NumPy arguments, freed with the last function that uses them.
+_array_copies = weakref.WeakValueDictionary()
 
 
 class MCMC(object):
@@ -293,6 +309,10 @@ class MCMC(object):
 
     .. note:: Setting `progress_bar=False` will improve the speed for many cases. But it might
         require more memory than the other option.
+
+    .. note:: Pass data that changes between runs as model arguments. Compiled code is reused across
+        runs, so in-place edits to arrays that the model reads from the enclosing scope or from
+        inside a custom object may be ignored.
 
     .. note:: If setting `num_chains` greater than `1` in a Jupyter Notebook, then you will need to
         have installed `ipywidgets <https://ipywidgets.readthedocs.io/en/latest/user_install.html>`_
@@ -403,14 +423,17 @@ class MCMC(object):
         self.sampler = sampler
         self._sample_field = sampler.sample_field
         self._default_fields = sampler.default_fields
-        if not isinstance(num_warmup, int) or num_warmup < 0:
+        num_warmup = operator.index(num_warmup)
+        num_samples = operator.index(num_samples)
+        thinning = operator.index(thinning)
+        if num_warmup < 0:
             raise ValueError("num_warmup must be a nonnegative integer")
         self.num_warmup = num_warmup
         self.num_chains = num_chains
-        if not isinstance(thinning, int) or thinning < 1:
+        if thinning < 1:
             raise ValueError("thinning must be a positive integer")
         self.thinning = thinning
-        if not isinstance(num_samples, int) or num_samples < thinning:
+        if num_samples < thinning:
             raise ValueError(
                 "num_samples must be a positive integer greater than thinning"
             )
@@ -605,8 +628,10 @@ class MCMC(object):
             rng_key, *args, extra_fields=extra_fields, init_params=init_params, **kwargs
         )
         rng_key = (_hashable(rng_key),)
-        args = jax.tree.map(lambda x: _hashable(x), args)
-        kwargs = jax.tree.map(lambda x: _hashable(x), tuple(sorted(kwargs.items())))
+        args = jax.tree.map(lambda x: _hashable(x), self._args)
+        kwargs = jax.tree.map(
+            lambda x: _hashable(x), tuple(sorted(self._kwargs.items()))
+        )
         key = rng_key + args + kwargs
         try:
             if not _is_under_jax_transform():
@@ -702,6 +727,9 @@ class MCMC(object):
             with the input type to `potential_fn` provided to the kernel. If the kernel is
             instantiated by a numpyro model, the initial parameters here correspond to latent
             values in unconstrained space.
+            For multi-chains, each parameter must have a leading dimension of size `num_chains`.
+            Use :func:`~numpyro.infer.util.init_params_from_values` to obtain these from
+            values in constrained space.
         :param kwargs: Keyword arguments to be provided to the :meth:`numpyro.infer.mcmc.MCMCKernel.init`
             method. These are typically the keyword arguments needed by the `model`.
         """
@@ -738,6 +766,9 @@ class MCMC(object):
             with the input type to `potential_fn` provided to the kernel. If the kernel is
             instantiated by a numpyro model, the initial parameters here correspond to latent
             values in unconstrained space.
+            For multi-chains, each parameter must have a leading dimension of size `num_chains`.
+            Use :func:`~numpyro.infer.util.init_params_from_values` to obtain these from
+            values in constrained space.
         :param kwargs: Keyword arguments to be provided to the :meth:`numpyro.infer.mcmc.MCMCKernel.init`
             method. These are typically the keyword arguments needed by the `model`.
 
@@ -749,6 +780,23 @@ class MCMC(object):
         init_params = jax.tree.map(
             lambda x: lax.convert_element_type(x, jnp.result_type(x)), init_params
         )
+        # The caller may edit its arrays while JAX is still computing, or before a later run.
+        # `deepcopy` rebuilds only the builtin containers; `jax.tree.map` would sort dict keys.
+        leaves = jax.tree.leaves(
+            (args, kwargs), is_leaf=lambda x: not isinstance(x, (tuple, list, dict))
+        )
+        memo = {id(x): x for x in leaves}
+        for x in leaves:
+            # Other arrays are not copied: a copy per run could not be shared, and is never freed.
+            if _is_plain_array(x):
+                content = x.shape, x.dtype, hashlib.sha256(x.tobytes()).digest()
+                copy = _array_copies.get(content)
+                if copy is None:
+                    copy = _array_copies[content] = x.copy()
+                    # shared by every run with this content, so nobody may write to it
+                    copy.flags.writeable = False
+                memo[id(x)] = copy
+        args, kwargs = deepcopy((args, kwargs), memo)
         self._args = args
         self._kwargs = kwargs
         init_state = self._get_cached_init_state(rng_key, args, kwargs)

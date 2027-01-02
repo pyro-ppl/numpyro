@@ -412,6 +412,22 @@ RelaxedBernoulliLogits
     :show-inheritance:
     :member-order: bysource
 
+SkewMultivariateNormal
+^^^^^^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.continuous.SkewMultivariateNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+SkewMultivariateStudentT
+^^^^^^^^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.continuous.SkewMultivariateStudentT
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 SoftLaplace
 ^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.SoftLaplace
@@ -463,6 +479,57 @@ WishartCholesky
 ZeroSumNormal
 ^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.continuous.ZeroSumNormal
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+Hidden Markov Models
+--------------------
+
+HiddenMarkovModel
+^^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.HiddenMarkovModel
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GaussianHMM
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GaussianHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+IndependentHMM
+^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.IndependentHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GammaGaussianHMM
+^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GammaGaussianHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+LinearHMM
+^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.LinearHMM
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+GaussianMRF
+^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.hmm.GaussianMRF
     :members:
     :undoc-members:
     :show-inheritance:
@@ -909,7 +976,7 @@ TensorFlow Distributions
 ------------------------
 
 Thin wrappers around TensorFlow Probability (TFP) distributions. For details on the TFP distribution interface,
-see `its Distribution docs <https://www.tensorflow.org/probability/api_docs/python/tfp/substrates/jax/distributions/Distribution>`_.
+see `its Distribution docs <https://www.tensorflow.org/probability/api_docs/python/tfp/distributions/Distribution>`_.
 
 .. automodule:: numpyro.contrib.tfp.distributions
 
@@ -1076,6 +1143,14 @@ AffineTransform
     :show-inheritance:
     :member-order: bysource
 
+CatTransform
+^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.CatTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 CholeskyTransform
 ^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.CholeskyTransform
@@ -1222,6 +1297,14 @@ RecursiveLinearTransform
     :show-inheritance:
     :member-order: bysource
 
+ReshapeTransform
+^^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.ReshapeTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 ScaledUnitLowerCholeskyTransform
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.ScaledUnitLowerCholeskyTransform
@@ -1265,6 +1348,14 @@ SoftplusTransform
 StickBreakingTransform
 ^^^^^^^^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.transforms.StickBreakingTransform
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
+UnpackTransform
+^^^^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.transforms.UnpackTransform
     :members:
     :undoc-members:
     :show-inheritance:

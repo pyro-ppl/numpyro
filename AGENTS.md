@@ -4,12 +4,7 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 ## Environment
 
-Dependencies are managed with `uv` (`uv.lock` is committed). Dev tooling lives in PEP 735 dependency groups, not extras, so the `pip install -e '.[dev,...]'` line in `Makefile`/`CONTRIBUTING.md` is out of date. Mirror CI instead:
-
-```sh
-uv sync --extra cpu --group dev --group test            # core development
-uv sync --extra cpu --group dev --group test --group docs --group examples   # + docs / examples
-```
+Use the setup commands in [CONTRIBUTING.md](CONTRIBUTING.md#setup) for a development environment. The CPU extra selects the JAX backend, and PEP 735 dependency groups provide the development, test, documentation, and example tools. `make install` includes all four groups. The local `uv.lock` is ignored by Git.
 
 Prefix commands with `uv run` (or activate `.venv`). `funsor` is pulled from git (`[tool.uv.sources]`).
 
@@ -36,7 +31,7 @@ Variants CI runs, which matter when touching the corresponding code:
 ```sh
 JAX_ENABLE_X64=1 pytest -vs test/infer/test_mcmc.py -k x64                      # double precision
 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs test/infer/test_mcmc.py -k "chain or pmap or vmap"   # multi-chain
-JAX_ENABLE_CUSTOM_PRNG=1 pytest -vs test/infer/test_mcmc.py                     # typed PRNG keys
+JAX_LEGACY_PRNG_KEY=error pytest -vs test/infer/test_mcmc.py                    # no raw uint32 PRNG keys
 JAX_CHECK_TRACER_LEAKS=1 pytest -vs test/infer/test_mcmc.py::test_chain_inside_jit
 CI=1 XLA_FLAGS="--xla_force_host_platform_device_count=2" pytest -vs -k test_example   # runs examples/ scripts
 ```
@@ -98,5 +93,7 @@ Mirrors `torch.distributions`: `Distribution` (`distribution.py`) with `batch_sh
 ## Conventions
 
 - Version lives in `numpyro/version.py` (`scripts/update_version.py` bumps it everywhere).
+- Create PRNG keys with `jax.random.key`, never the legacy `jax.random.PRNGKey`, in code, tests, docstrings, examples and notebooks. The library still accepts legacy keys from users (`numpyro.util.is_prng_key`), so only tests of that support may create them.
 - Tests compare against SciPy / analytic results with tolerances chosen for float32 (the default); use `JAX_ENABLE_X64=1` only where a test is explicitly x64.
+- Do not open a PR unless a maintainer has assigned the issue it addresses to the PR author, or the author is a recurrent contributor. Tell the user about this before starting unassigned work. See the [pull request policy](CONTRIBUTING.md#pull-request-policy).
 - PRs target `master` on `pyro-ppl/numpyro`. Recent commit subjects use a conventional-style prefix, e.g. `fix(distributions): ...`, `doc(gh-2187): ...`, `refactor: ...`.

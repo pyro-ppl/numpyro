@@ -5,6 +5,8 @@ from collections import namedtuple
 from collections.abc import Sequence
 from contextlib import contextmanager
 from functools import partial
+import inspect
+import sys
 from typing import Callable, NamedTuple, Optional
 import warnings
 
@@ -23,7 +25,7 @@ from numpyro.distributions import constraints
 from numpyro.distributions.transforms import biject_to
 from numpyro.distributions.util import is_identically_one, sum_rightmost
 from numpyro.handlers import condition, replay, seed, substitute, trace
-from numpyro.infer.initialization import init_to_uniform, init_to_value
+from numpyro.infer.initialization import _value_shape, init_to_uniform, init_to_value
 from numpyro.primitives import Messenger
 from numpyro.util import (
     _validate_model,
@@ -33,6 +35,10 @@ from numpyro.util import (
     soft_vmap,
     while_loop,
 )
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
+
 
 __all__ = [
     "find_valid_initial_params",
@@ -286,15 +292,37 @@ def unconstrain_fn(model, model_args, model_kwargs, params):
     this function applies the right transformation to convert parameter values
     from constrained space to unconstrained space.
 
+    If an enclosing handler changes the value of a latent site, the changed value is
+    transformed. For a site inside `scan`, a single value is repeated for every step,
+    and steps missing from a shorter series are sampled from the prior. Sites in a
+    scoped `scan` or `cond`, or in an enumerated `scan`, are transformed as given.
+
     :param model: a callable containing NumPyro primitives.
     :param tuple model_args: args provided to the model.
     :param dict model_kwargs: kwargs provided to the model.
     :param dict params: dictionary of constrained values keyed by site
         names.
-    :return: `dict` of transformation keyed by site names.
+    :return: `dict` of unconstrained values keyed by site names.
     """
-    transforms = get_transforms(model, model_args, model_kwargs, params)
-    return transform_fn(transforms, params, invert=True)
+
+    def substitute_fn(site):
+        value = params.get(site["name"])
+        # an enumerated `scan` records only part of a series under the site name
+        if value is not None and "_scan_id" not in site.get("infer", {}):
+            site["_params_name"] = site["name"]
+        return value
+
+    transforms, _, _, model_trace = _get_model_transforms(
+        substitute(model, substitute_fn=substitute_fn), model_args, model_kwargs
+    )
+    # a site `params` did not reach (e.g. in a scoped `scan`) holds a prior draw
+    values = {
+        k: model_trace[k]["value"]
+        if k in transforms and model_trace[k].get("_params_name") == k
+        else v
+        for k, v in params.items()
+    }
+    return transform_fn(transforms, values, invert=True)
 
 
 def _unconstrain_reparam(params, site):
@@ -375,6 +403,68 @@ def _init_to_unconstrained_value(site=None, values={}):
         return partial(_init_to_unconstrained_value, values=values)
 
 
+def _check_init_shape(init_strategy):
+    # check each value before the model uses it
+    def substitute_fn(site):
+        value = init_strategy(site)
+        if value is not None and site["type"] == "sample" and not site["is_observed"]:
+            shape = _value_shape(site)
+            # more dims on the left are valid, e.g. a series for a `scan` site
+            if jnp.shape(value)[max(jnp.ndim(value) - len(shape), 0) :] != shape:
+                raise ValueError(
+                    f"Init value for site '{site['name']}' has shape "
+                    f"{jnp.shape(value)}, but the site has shape {shape}."
+                )
+        return value
+
+    return substitute_fn
+
+
+def _normalize_init_strategy(init_strategy):
+    """Return a partial of a per-site initialization function.
+
+    Factories following the ``init_to_*(site=None, **kwargs)`` convention are
+    called so fast paths can read their keywords; callables requiring a
+    positional ``site`` are wrapped as-is. A factory must return a per-site
+    function, otherwise ``TypeError`` is raised.
+    """
+    if isinstance(init_strategy, partial):
+        return init_strategy
+    try:
+        if sys.version_info >= (3, 14):
+            signature = inspect.signature(
+                init_strategy, annotation_format=Format.FORWARDREF
+            )
+        else:
+            signature = inspect.signature(init_strategy)
+    except (TypeError, ValueError):
+        return _call_init_strategy_factory(init_strategy)
+
+    def binds(*args):
+        try:
+            signature.bind(*args)
+        except TypeError:
+            return False
+        return True
+
+    if not binds() and binds(None):
+        return partial(init_strategy)
+    return _call_init_strategy_factory(init_strategy)
+
+
+def _call_init_strategy_factory(factory):
+    strategy = factory()
+    if isinstance(strategy, partial):
+        return strategy
+    if callable(strategy):
+        return partial(strategy)
+    raise TypeError(
+        "Initialization strategy factory must return a per-site function f(site); "
+        f"got {type(strategy).__name__} "
+        "(callables that accept no arguments are treated as factories)."
+    )
+
+
 def find_valid_initial_params(
     rng_key,
     model,
@@ -399,7 +489,8 @@ def find_valid_initial_params(
         sample from the prior. The returned `init_params` will have the
         batch shape ``rng_key.shape[:-1]``.
     :param model: Python callable containing Pyro primitives.
-    :param callable init_strategy: a per-site initialization function.
+    :param callable init_strategy: an initialization strategy. See :ref:`init_strategy`
+        for the callable contract and available functions.
     :param bool enum: whether to enumerate over discrete latent sites.
     :param tuple model_args: args provided to the model.
     :param dict model_kwargs: kwargs provided to the model.
@@ -413,9 +504,7 @@ def find_valid_initial_params(
         containing the initial params, their potential energy, and their gradients.
     """
     model_kwargs = {} if model_kwargs is None else model_kwargs
-    init_strategy = (
-        init_strategy if isinstance(init_strategy, partial) else init_strategy()
-    )
+    init_strategy = _normalize_init_strategy(init_strategy)
     # handle those init strategies differently to save computation
     if init_strategy.func is init_to_uniform:
         radius = init_strategy.keywords.get("radius")
@@ -446,7 +535,9 @@ def find_valid_initial_params(
                     model_ = model.fn
 
             # Wrap model in a `substitute` handler to initialize from `init_loc_fn`.
-            seeded_model = substitute(seed(model_, subkey), substitute_fn=init_strategy)
+            seeded_model = substitute(
+                seed(model_, subkey), substitute_fn=_check_init_shape(init_strategy)
+            )
             model_trace = trace(seeded_model).get_trace(*model_args, **model_kwargs)
             constrained_values, inv_transforms = {}, {}
             for k, v in model_trace.items():
@@ -761,8 +852,8 @@ def initialize_model(
         sample from the prior. The returned `init_params` will have the
         batch shape ``rng_key.shape[:-1]``.
     :param model: Python callable containing Pyro primitives.
-    :param callable init_strategy: a per-site initialization function.
-        See :ref:`init_strategy` section for available functions.
+    :param callable init_strategy: an initialization strategy. See :ref:`init_strategy`
+        for the callable contract and available functions.
     :param bool dynamic_args: if `True`, the `potential_fn` and
         `constraints_fn` are themselves dependent on model arguments.
         When provided a `*model_args, **model_kwargs`, they return
@@ -788,9 +879,10 @@ def initialize_model(
         at `deterministic` sites in the model.
     """
     model_kwargs = {} if model_kwargs is None else model_kwargs
+    init_strategy = _normalize_init_strategy(init_strategy)
     substituted_model = substitute(
         seed(model, rng_key if is_prng_key(rng_key) else rng_key[0]),
-        substitute_fn=init_strategy,
+        substitute_fn=_check_init_shape(init_strategy),
     )
     (
         inv_transforms,
@@ -830,14 +922,18 @@ def initialize_model(
         model_kwargs=model_kwargs,
     )
 
-    init_strategy = (
-        init_strategy if isinstance(init_strategy, partial) else init_strategy()
-    )
-    if (init_strategy.func is init_to_value) and not replay_model:
-        init_values = init_strategy.keywords.get("values")
-        unconstrained_values = transform_fn(inv_transforms, init_values, invert=True)
-        init_strategy = _init_to_unconstrained_value(values=unconstrained_values)
     prototype_params = transform_fn(inv_transforms, constrained_values, invert=True)
+    if (init_strategy.func is init_to_value) and not replay_model:
+        values = init_strategy.keywords.get("values", {})
+        init_values = {k: v for k, v in prototype_params.items() if k in values}
+        # `scan` samples the steps after a short series, so each chain needs its own
+        # draw. A scalar is broadcast, never a short series.
+        if all(
+            np.ndim(values[k]) == 0
+            or np.size(values[k]) == np.size(constrained_values[k])
+            for k in init_values
+        ):
+            init_strategy = _init_to_unconstrained_value(values=init_values)
     (init_params, pe, grad), is_valid = find_valid_initial_params(
         rng_key,
         substitute(
@@ -893,6 +989,150 @@ def initialize_model(
     return ModelInfo(
         ParamInfo(init_params, pe, grad), potential_fn, postprocess_fn, model_trace
     )
+
+
+def init_params_from_values(
+    rng_key,
+    model,
+    values,
+    *,
+    num_chains=1,
+    model_args=(),
+    model_kwargs=None,
+    forward_mode_differentiation=False,
+    validate_grad=True,
+):
+    """
+    (EXPERIMENTAL INTERFACE) Convert initial values in the constrained space, which can
+    differ between chains, to the unconstrained `init_params` that
+    :meth:`MCMC.run() <numpyro.infer.mcmc.MCMC.run>` expects. Continuous latent sites that
+    do not appear in `values` are initialized with
+    :func:`~numpyro.infer.initialization.init_to_uniform`, independently for each chain.
+
+    To start all chains from the same values, it is simpler to use the
+    :func:`~numpyro.infer.initialization.init_to_value` strategy.
+
+    **Example:**
+
+    .. doctest::
+
+        >>> import jax
+        >>> import jax.numpy as jnp
+        >>> import numpyro
+        >>> import numpyro.distributions as dist
+        >>> from numpyro.infer import MCMC, NUTS
+        >>> from numpyro.infer.util import init_params_from_values
+        >>> def model(y):
+        ...     loc = numpyro.sample("loc", dist.Normal(0.0, 10.0))
+        ...     scale = numpyro.sample("scale", dist.HalfNormal(5.0))
+        ...     numpyro.sample("obs", dist.Normal(loc, scale), obs=y)
+        >>> y = jnp.array([1.0, 2.0, 3.0])
+        >>> init_params = init_params_from_values(
+        ...     jax.random.key(0),
+        ...     model,
+        ...     {"scale": jnp.array([0.5, 1.0, 2.0])},  # one value for each chain
+        ...     num_chains=3,
+        ...     model_args=(y,),
+        ... )
+        >>> mcmc = MCMC(
+        ...     NUTS(model),
+        ...     num_warmup=10,
+        ...     num_samples=10,
+        ...     num_chains=3,
+        ...     chain_method="vectorized",
+        ...     progress_bar=False,
+        ... )
+        >>> mcmc.run(jax.random.key(1), y, init_params=init_params)
+
+    .. note:: Kernels also run their own search for valid initial values, even if
+        `init_params` is given. If that search fails with "Cannot find valid initial
+        parameters", pass one valid point to the kernel as well, with
+        ``init_strategy=init_to_value(values=...)``. The chains still start from
+        `init_params`.
+
+    .. note:: The returned values are unconstrained for every site, but sites that are
+        updated by a custom Gibbs function (`gibbs_sites` of
+        :class:`~numpyro.infer.hmc_gibbs.HMCGibbs`, or a
+        :class:`~numpyro.infer.gibbs.CustomGibbs` block) need constrained values.
+        Replace the entries of those sites in the result with the constrained values.
+
+    :param jax.random.key rng_key: random number generator seed, used for the sites that
+        do not appear in `values`.
+    :param model: Python callable containing Pyro primitives. If the kernel is given a
+        reparameterized model, pass the same model here.
+    :param dict values: dictionary of constrained initial values keyed by site name. If
+        `num_chains` is larger than 1, each value must have a leading dimension of size
+        `num_chains`; the rest is broadcast to the shape of its site if possible.
+    :param int num_chains: number of chains. As for the `init_params` argument of
+        :meth:`MCMC.run() <numpyro.infer.mcmc.MCMC.run>`, there is no chain dimension if
+        this is 1. Defaults to 1.
+    :param tuple model_args: args provided to the model.
+    :param dict model_kwargs: kwargs provided to the model.
+    :param bool forward_mode_differentiation: whether to use forward-mode differentiation
+        or reverse-mode differentiation. Defaults to False.
+    :param bool validate_grad: whether to validate gradient of the initial params.
+        Defaults to True.
+    :return: dictionary of unconstrained initial values for all continuous latent sites.
+    """
+    values = {name: jnp.asarray(value) for name, value in values.items()}
+    if num_chains > 1:
+        for name, value in values.items():
+            if jnp.shape(value)[:1] != (num_chains,):
+                raise ValueError(
+                    f"Initial value for site '{name}' has shape {jnp.shape(value)}, but"
+                    f" its leading dimension must be `num_chains` = {num_chains}."
+                )
+
+    def init_chain(chain):
+        chain_key, chain_values = chain
+        info = initialize_model(
+            chain_key,
+            model,
+            init_strategy=init_to_value(values=chain_values),
+            model_args=model_args,
+            model_kwargs=model_kwargs,
+            forward_mode_differentiation=forward_mode_differentiation,
+            validate_grad=validate_grad,
+        )
+        # Extra dimensions on the left pass the check in `initialize_model`, which
+        # allows them for `scan` sites. For other sites they would change the model.
+        for name in sorted(chain_values.keys() & info.param_info.z.keys()):
+            site = info.model_trace[name]
+            if jnp.shape(site["value"]) != _value_shape(site):
+                raise ValueError(
+                    f"Initial value for site '{name}' has shape"
+                    f" {jnp.shape(chain_values[name])} per chain, but the site has"
+                    f" shape {_value_shape(site)}."
+                )
+        return info.param_info
+
+    if num_chains == 1:
+        params = init_chain((rng_key, values)).z
+    else:
+        chains = (random.split(rng_key, num_chains), values)
+        param_info = lax.map(init_chain, chains)
+        params = param_info.z
+        # `initialize_model` cannot raise for an invalid chain inside `lax.map`.
+        is_valid = jnp.isfinite(param_info.potential_energy)
+        for leaf in jax.tree.leaves(param_info.z_grad):
+            is_valid &= jnp.isfinite(leaf).reshape((num_chains, -1)).all(axis=-1)
+        if not_jax_tracer(is_valid) and not device_get(is_valid.all()):
+            index = int(jnp.argmin(is_valid))
+            message = f"Cannot find valid initial parameters for chain {index}."
+            try:
+                # Repeat the failed chain outside of `lax.map` to show the cause.
+                init_chain(jax.tree.map(lambda x: x[index], chains))
+            except (RuntimeError, ValueError) as e:
+                raise RuntimeError(f"{message} {e}") from e
+            raise RuntimeError(message)
+
+    unknown = sorted(set(values) - set(params))
+    if unknown:
+        raise ValueError(
+            f"`values` has names {unknown}, which are not continuous latent sites of the"
+            f" model. The continuous latent sites are {sorted(params)}."
+        )
+    return params
 
 
 def _predictive(
@@ -972,13 +1212,13 @@ def _predictive(
 
     num_samples = int(np.prod(batch_shape))
     key_shape = rng_key.shape
-    if num_samples > 1:
+    if num_samples != 1:
         rng_key = random.split(rng_key, num_samples)
     rng_key = rng_key.reshape(batch_shape + key_shape)
     chunk_size = num_samples if parallel else 1
     return soft_vmap(
         single_prediction,
-        (jax.random.key_data(rng_key), posterior_samples),
+        (rng_key, posterior_samples),
         len(batch_shape),
         chunk_size,
     )

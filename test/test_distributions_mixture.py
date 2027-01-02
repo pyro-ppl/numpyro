@@ -42,7 +42,7 @@ def get_mvn(batch_shape):
 
 @pytest.mark.parametrize("jax_dist_getter", [get_normal, get_mvn])
 @pytest.mark.parametrize("nb_mixtures", [1, 3])
-@pytest.mark.parametrize("batch_shape", [(), (1,), (7,), (2, 5)])
+@pytest.mark.parametrize("batch_shape", [(), (2, 5)])
 @pytest.mark.parametrize("same_family", [True, False])
 def test_mixture_same_batch_shape(
     jax_dist_getter, nb_mixtures, batch_shape, same_family

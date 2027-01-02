@@ -148,7 +148,10 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
         once, and use the same for multiple inference runs.
     :param kinetic_fn: Python callable that returns the kinetic energy given
         inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+        euclidean kinetic energy. For any other `kinetic_fn`, the caller must set
+        `HMCState.r` before each step to a draw from the density proportional to
+        ``exp(-kinetic_fn)``, since the momentum is otherwise drawn for the default.
+        With ``algo="HMC"``, `kinetic_fn` must also be even in the momentum.
     :param str algo: Whether to run ``HMC`` with fixed number of steps or ``NUTS``
         with adaptive path length. Default is ``NUTS``.
     :return: a tuple of callables (`init_kernel`, `sample_kernel`), the first
@@ -238,7 +241,7 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
             If no value is specified, then it is initialized to the identity matrix.
             For a potential_fn with general JAX pytree parameters, the order of entries
             of the mass matrix is the order of the flattened version of pytree parameters
-            obtained with `jax.tree_flatten`, which is a bit ambiguous (see more at
+            obtained with `jax.tree.flatten`, which is a bit ambiguous (see more at
             https://jax.readthedocs.io/en/latest/pytrees.html). If `model` is not None,
             here we can specify a structured block mass matrix as a dictionary, where
             keys are tuple of site names and values are the corresponding block of the
@@ -474,13 +477,13 @@ def hmc(potential_fn=None, potential_fn_gen=None, kinetic_fn=None, algo="NUTS"):
 
     def sample_kernel(hmc_state, model_args=(), model_kwargs=None):
         """
-        Given an existing :data:`~numpyro.infer.mcmc.HMCState`, run HMC with fixed (possibly adapted)
-        step size and return a new :data:`~numpyro.infer.mcmc.HMCState`.
+        Given an existing :data:`~numpyro.infer.hmc.HMCState`, run HMC with fixed (possibly adapted)
+        step size and return a new :data:`~numpyro.infer.hmc.HMCState`.
 
         :param hmc_state: Current sample (and associated state).
         :param tuple model_args: Model arguments if `potential_fn_gen` is specified.
         :param dict model_kwargs: Model keyword arguments if `potential_fn_gen` is specified.
-        :return: new proposed :data:`~numpyro.infer.mcmc.HMCState` from simulating
+        :return: new proposed :data:`~numpyro.infer.hmc.HMCState` from simulating
             Hamiltonian dynamics given existing state.
 
         """
@@ -579,9 +582,8 @@ class HMC(MCMCKernel):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         :meth:`init` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.
@@ -590,7 +592,7 @@ class HMC(MCMCKernel):
         If no value is specified, then it is initialized to the identity matrix.
         For a potential_fn with general JAX pytree parameters, the order of entries
         of the mass matrix is the order of the flattened version of pytree parameters
-        obtained with `jax.tree_flatten`, which is a bit ambiguous (see more at
+        obtained with `jax.tree.flatten`, which is a bit ambiguous (see more at
         https://jax.readthedocs.io/en/latest/pytrees.html). If `model` is not None,
         here we can specify a structured block mass matrix as a dictionary, where
         keys are tuple of site names and values are the corresponding block of the
@@ -675,11 +677,15 @@ class HMC(MCMCKernel):
                     "If both `num_steps` and `trajectory_length` are specified step size can't be adapted",
                     stacklevel=find_stack_level(),
                 )
+        if kinetic_fn not in (None, euclidean_kinetic_energy):
+            # the momentum is drawn from N(0, M), which matches only this kinetic energy
+            raise ValueError(
+                "Only the default euclidean kinetic energy is supported; please drop the "
+                "`kinetic_fn` argument."
+            )
         self._model = model
         self._potential_fn = potential_fn
-        self._kinetic_fn = (
-            kinetic_fn if kinetic_fn is not None else euclidean_kinetic_energy
-        )
+        self._kinetic_fn = euclidean_kinetic_energy
         self._num_steps = num_steps
         self._step_size = float(step_size) if isinstance(step_size, int) else step_size
         self._inverse_mass_matrix = inverse_mass_matrix
@@ -916,9 +922,6 @@ class HMC(MCMCKernel):
             # nonlocal variables: momentum_generator, wa_update, trajectory_len, max_treedepth,
             # wa_steps because those variables do not depend on traced args: init_params, rng_key.
             init_state = vmap(hmc_init_fn)(init_params, rng_key)
-            assert self._sample_fn is not None
-            sample_fn = vmap(self._sample_fn, in_axes=(0, None, None))
-            self._sample_fn = sample_fn
         return init_state
 
     def postprocess_fn(self, model_args, model_kwargs):
@@ -936,8 +939,12 @@ class HMC(MCMCKernel):
         :param model_kwargs: Keyword arguments provided to the model.
         :return: Next `state` after running HMC.
         """
-        assert self._sample_fn is not None, "`init` must be called before `sample`."
-        return self._sample_fn(state, model_args, model_kwargs)
+        sample_fn = self._sample_fn
+        assert sample_fn is not None, "`init` must be called before `sample`."
+        if is_prng_key(state.rng_key):
+            return sample_fn(state, model_args, model_kwargs)
+        # closed over, not passed through `vmap`, which sorts dict keys
+        return vmap(lambda s: sample_fn(s, model_args, model_kwargs))(state)
 
     def __getstate__(self):
         state = self.__dict__.copy()
@@ -972,9 +979,8 @@ class NUTS(HMC):
         given input parameters. The input parameters to `potential_fn` can be
         any python collection type, provided that `init_params` argument to
         `init_kernel` has the same type.
-    :param kinetic_fn: Python callable that returns the kinetic energy given
-        inverse mass matrix and momentum. If not provided, the default is
-        euclidean kinetic energy.
+    :param kinetic_fn: Must be ``None`` or ``hmc_util.euclidean_kinetic_energy``, the
+        only kinetic energy that matches how the momentum is drawn.
     :param float step_size: Determines the size of a single step taken by the
         verlet integrator while computing the trajectory using Hamiltonian
         dynamics. If not specified, it will be set to 1.
@@ -983,7 +989,7 @@ class NUTS(HMC):
         If no value is specified, then it is initialized to the identity matrix.
         For a potential_fn with general JAX pytree parameters, the order of entries
         of the mass matrix is the order of the flattened version of pytree parameters
-        obtained with `jax.tree_flatten`, which is a bit ambiguous (see more at
+        obtained with `jax.tree.flatten`, which is a bit ambiguous (see more at
         https://jax.readthedocs.io/en/latest/pytrees.html). If `model` is not None,
         here we can specify a structured block mass matrix as a dictionary, where
         keys are tuple of site names and values are the corresponding block of the

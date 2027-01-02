@@ -163,7 +163,8 @@ class BarkerMH(MCMCKernel):
                 model_args=model_args,
                 model_kwargs=model_kwargs,
             )
-            init_params = params_info[0]
+            if init_params is None:
+                init_params = params_info[0]
             model_kwargs = {} if model_kwargs is None else model_kwargs
             self._potential_fn_gen = potential_fn_gen
             self._potential_fn = potential_fn_gen(*model_args, **model_kwargs)
@@ -269,6 +270,11 @@ class BarkerMH(MCMCKernel):
                 softplus(dx_flat * x_grad_flat_scaled)
                 - softplus(-dx_flat * y_grad_flat_scaled)
             )
+        )
+        # Reject proposals with a NaN acceptance ratio (e.g. a NaN potential or
+        # gradient at y), as HMC does, so that NaN does not reach the adaptation.
+        log_accept_ratio = jnp.where(
+            jnp.isnan(log_accept_ratio), -jnp.inf, log_accept_ratio
         )
         accept_prob = jnp.clip(jnp.exp(log_accept_ratio), None, 1.0)
 

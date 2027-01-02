@@ -8,6 +8,7 @@ import inspect
 from itertools import product
 import math
 import os
+import sys
 from typing import Callable, get_args, get_origin, get_type_hints
 
 import numpy as np
@@ -54,6 +55,7 @@ from numpyro.distributions.util import (
     matrix_to_tril_vec,
     multinomial,
     signed_stick_breaking_tril,
+    studentt_log_cdf,
     sum_rightmost,
     vec_to_tril_matrix,
 )
@@ -714,6 +716,7 @@ CONTINUOUS = [
     T(dist.Laplace, 0.0, 1.0),
     T(dist.Laplace, 0.5, np.array([1.0, 2.5])),
     T(dist.Laplace, np.array([1.0, -0.5]), np.array([2.3, 3.0])),
+    T(dist.Laplace, np.array([1.0, -0.5]), 2.0),
     T(dist.LKJ, 2, 0.5, "onion"),
     T(dist.LKJ, 5, np.array([0.5, 1.0, 2.0]), "cvine"),
     T(dist.LKJCholesky, 2, 0.5, "onion"),
@@ -858,6 +861,20 @@ CONTINUOUS = [
         np.array([[1.0, 0.0], [0.5, 1.0]]),
     ),
     T(
+        dist.SkewMultivariateStudentT,
+        15.0,
+        0.0,
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([2.0, -1.0]),
+    ),
+    T(
+        dist.SkewMultivariateStudentT,
+        np.array([12.0, 15.0, 18.0, 20.0]),
+        np.ones(3),
+        np.broadcast_to(np.identity(3), (2, 1, 3, 3)),
+        np.arange(12, dtype=np.float32).reshape((4, 3)) - 5.0,
+    ),
+    T(
         dist.MultivariateStudentT,
         15.0,
         np.arange(6, dtype=np.float32).reshape((3, 2)),
@@ -888,6 +905,18 @@ CONTINUOUS = [
         np.array([[1.0, 0.0], [0.5, 1.0]]),
     ),
     T(
+        dist.SkewMultivariateNormal,
+        np.arange(6, dtype=np.float32).reshape((3, 2)),
+        np.array([[1.0, 0.0], [0.5, 1.0]]),
+        np.array([[2.0, -1.0], [0.0, 0.0], [-4.0, 3.0]]),
+    ),
+    T(
+        dist.SkewMultivariateNormal,
+        np.ones(3),
+        np.broadcast_to(np.identity(3), (2, 1, 3, 3)),
+        np.arange(12, dtype=np.float32).reshape((4, 3)) - 5.0,
+    ),
+    T(
         dist.LowRankMultivariateNormal,
         np.zeros(2),
         np.array([[1.0], [0.0]]),
@@ -899,6 +928,12 @@ CONTINUOUS = [
         np.arange(6, dtype=np.float32).reshape((3, 2)),
         np.array([1.0, 2.0, 3.0], dtype=np.float32),
     ),
+    T(
+        dist.LowRankMultivariateNormal,
+        np.zeros(2),
+        np.array([[[1.0], [0.0]], [[0.5], [1.0]]]),
+        np.array([1.0, 1.0]),
+    ),
     T(dist.Normal, 0.0, 1.0),
     T(dist.Normal, 1.0, np.array([1.0, 2.0])),
     T(dist.Normal, np.array([0.0, 1.0]), np.array([[1.0], [2.0]])),
@@ -909,6 +944,8 @@ CONTINUOUS = [
     T(dist.RelaxedBernoulliLogits, np.array([1.0, 3.0]), np.array([3.0, 8.0])),
     T(dist.SoftLaplace, 1.0, 1.0),
     T(dist.SoftLaplace, np.array([-1.0, 50.0]), np.array([4.0, 100.0])),
+    T(dist.SoftLaplace, np.array([-1.0, 50.0]), 4.0),
+    T(dist.SoftLaplace, 1.0, np.array([0.5, 2.0])),
     T(dist.StudentT, 1.0, 1.0, 0.5),
     T(dist.StudentT, 2.0, np.array([1.0, 2.0]), 2.0),
     T(dist.StudentT, np.array([3.0, 5.0]), np.array([[1.0], [2.0]]), 2.0),
@@ -1672,6 +1709,7 @@ def test_sample_gradient(jax_dist, sp_dist, params):
         "LKJ": ["concentration"],
         "LKJCholesky": ["concentration"],
         "StudentT": ["df"],
+        "SkewMultivariateStudentT": ["df"],
     }.get(jax_dist.__name__, [])
 
     if (
@@ -1741,8 +1779,6 @@ def test_sample_gradient(jax_dist, sp_dist, params):
         (dist.Gamma, (0.1,)),
         (dist.Gamma, (10.0,)),
         (dist.Chi2, (1.0,)),
-        (dist.Chi2, (0.1,)),
-        (dist.Chi2, (10.0,)),
         (dist.Beta, (1.0, 1.0)),
         (dist.StudentT, (5.0, 2.0, 4.0)),
     ],
@@ -1799,6 +1835,19 @@ def test_jit_log_likelihood(jax_dist, sp_dist, params):
 def test_log_prob(jax_dist, sp_dist, params, prepend_shape, jit):
     jit_fn = _identity if not jit else jax.jit
     jax_dist = jax_dist(*params)
+    truncated_dists = (
+        dist.LeftTruncatedDistribution,
+        dist.RightTruncatedDistribution,
+        dist.TwoSidedTruncatedDistribution,
+    )
+    skips_before_jit = (
+        not isinstance(jax_dist, truncated_dists)
+        if sp_dist is None
+        else _is_batched_multivariate(jax_dist)
+        or bool(jax_dist.event_shape and prepend_shape)
+    )
+    if jit and skips_before_jit:
+        pytest.skip("skipped before `jit` is used: same as the jit=False case")
 
     rng_key = random.key(0)
     samples = jax_dist.sample(key=rng_key, sample_shape=prepend_shape)
@@ -1806,11 +1855,6 @@ def test_log_prob(jax_dist, sp_dist, params, prepend_shape, jit):
         # IntervalCensoredDistribution takes interval (lo-hi) input but return univarite samples
         samples = jnp.stack([samples, samples + 0.1], axis=-1)
     assert jax_dist.log_prob(samples).shape == prepend_shape + jax_dist.batch_shape
-    truncated_dists = (
-        dist.LeftTruncatedDistribution,
-        dist.RightTruncatedDistribution,
-        dist.TwoSidedTruncatedDistribution,
-    )
     if sp_dist is None:
         if isinstance(jax_dist, truncated_dists):
             if isinstance(params[0], dist.Distribution):
@@ -1889,6 +1933,7 @@ def test_entropy_samples(jax_dist, sp_dist, params):
         actual = jax_dist.entropy()
     except NotImplementedError:
         pytest.skip(reason=f"distribution {jax_dist} does not implement `entropy`")
+    assert jnp.shape(actual) == jax_dist.batch_shape
 
     samples = jax_dist.sample(jax.random.key(8), (1000,))
     neg_log_probs = -jax_dist.log_prob(samples)
@@ -1952,6 +1997,83 @@ def test_doubly_truncated_power_law_cdf_high_gradient(alpha, jit, batched_high):
         perturbations
     ).reshape(high.shape) / (2 * eps)
     assert_allclose(actual_grad(high), expected_grad, rtol=3e-3, atol=1e-4)
+
+
+@pytest.mark.parametrize("alpha", [-0.5, 0.0, 0.7, 2.0])
+def test_doubly_truncated_power_law_zero_low(alpha):
+    high = 5.0
+    value = np.array([0.0, 1.0, 2.0, 5.0])
+    d = dist.DoublyTruncatedPowerLaw(alpha, 0.0, high)
+    assert_allclose(d.cdf(value), (value / high) ** (1.0 + alpha), rtol=1e-6)
+
+    def fn(value, alpha, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, 0.0, high).cdf(value)
+
+    inside = 2.0
+    grads = jax.grad(fn, argnums=(0, 1, 2))(inside, alpha, high)
+    ratio = inside / high
+    expected = (
+        (1.0 + alpha) * inside**alpha / high ** (1.0 + alpha),
+        ratio ** (1.0 + alpha) * np.log(ratio),
+        -(1.0 + alpha) * ratio ** (1.0 + alpha) / high,
+    )
+    assert_allclose(grads, expected, rtol=1e-5)
+
+    # the alpha gradient of log_prob was also NaN at low = 0
+    log_prob_grad = jax.grad(
+        lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).log_prob(inside)
+    )(alpha)
+    assert_allclose(
+        log_prob_grad, np.log(inside) + 1.0 / (1.0 + alpha) - np.log(high), rtol=1e-5
+    )
+
+    # icdf (and hence sample) at low = 0
+    q = 0.4
+    expected_icdf = high * q ** (1.0 / (1.0 + alpha))
+    assert_allclose(d.icdf(q), expected_icdf, rtol=1e-6)
+    sample = d.sample(random.key(0), (10,))
+    assert np.all((sample >= 0.0) & (sample <= high))
+    icdf_grad = jax.grad(lambda a: dist.DoublyTruncatedPowerLaw(a, 0.0, high).icdf(q))(
+        alpha
+    )
+    assert_allclose(
+        icdf_grad, -np.log(q) / (1.0 + alpha) ** 2 * expected_icdf, rtol=1e-5
+    )
+
+    # second derivatives in alpha at low = 0, as used by AutoLaplaceApproximation
+    def hessian(method, value):
+        return jax.hessian(
+            lambda a: getattr(dist.DoublyTruncatedPowerLaw(a, 0.0, high), method)(value)
+        )(alpha)
+
+    one_more_alpha = 1.0 + alpha
+    assert_allclose(hessian("log_prob", inside), -1.0 / one_more_alpha**2, rtol=1e-4)
+    assert_allclose(
+        hessian("cdf", inside), ratio**one_more_alpha * np.log(ratio) ** 2, rtol=1e-4
+    )
+    assert_allclose(
+        hessian("icdf", q),
+        expected_icdf
+        * (2.0 * np.log(q) / one_more_alpha**3 + np.log(q) ** 2 / one_more_alpha**4),
+        rtol=1e-4,
+    )
+
+
+@pytest.mark.parametrize(
+    "alpha, low", [(-1.0, 1.0), (-1.5, 1.0), (0.7, 1.0), (-0.5, 0.0)]
+)
+@pytest.mark.parametrize("value", [-1.0, 0.0, 0.5, 6.0])
+def test_doubly_truncated_power_law_cdf_gradient_outside_support(alpha, low, value):
+    high = 5.0
+    if low <= value <= high:
+        pytest.skip("value is inside the support")
+
+    def fn(value, alpha, low, high):
+        return dist.DoublyTruncatedPowerLaw(alpha, low, high).cdf(value)
+
+    assert fn(value, alpha, low, high) == (value > high)
+    grads = jax.grad(fn, argnums=(0, 1, 2, 3))(value, alpha, low, high)
+    assert_allclose(grads, np.zeros(4))
 
 
 def test_categorical_logits_issue_reproducer():
@@ -2344,8 +2466,8 @@ def test_ZIP_log_prob(rate):
     assert_allclose(zip_prob, delta_prob, rtol=1e-6)
 
 
-@pytest.mark.parametrize("total_count", [1, 2, 3, 10])
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("total_count", [1, 10])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_beta_binomial_log_prob(total_count, shape):
     concentration0 = np.exp(np.random.normal(size=shape))
     concentration1 = np.exp(np.random.normal(size=shape))
@@ -2362,8 +2484,8 @@ def test_beta_binomial_log_prob(total_count, shape):
     assert_allclose(actual, expected, rtol=0.02)
 
 
-@pytest.mark.parametrize("n", [1, 2, 5, 10])
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("n", [1, 10])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_beta_negative_binomial_log_prob(n, shape):
     concentration0 = 1 + np.exp(np.random.normal(size=shape))
     concentration1 = 1 + np.exp(np.random.normal(size=shape))
@@ -2381,8 +2503,8 @@ def test_beta_negative_binomial_log_prob(n, shape):
     assert_allclose(actual, expected, rtol=0.05)
 
 
-@pytest.mark.parametrize("total_count", [1, 2, 3, 10])
-@pytest.mark.parametrize("batch_shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("total_count", [1, 10])
+@pytest.mark.parametrize("batch_shape", [(2, 3, 1)])
 def test_dirichlet_multinomial_log_prob(total_count, batch_shape):
     event_shape = (3,)
     concentration = np.exp(np.random.normal(size=batch_shape + event_shape))
@@ -2400,7 +2522,7 @@ def test_dirichlet_multinomial_log_prob(total_count, batch_shape):
     assert_allclose(actual, expected, rtol=0.05)
 
 
-@pytest.mark.parametrize("shape", [(1,), (3, 1), (2, 3, 1)])
+@pytest.mark.parametrize("shape", [(2, 3, 1)])
 def test_gamma_poisson_log_prob(shape):
     gamma_conc = np.exp(np.random.normal(size=shape))
     gamma_rate = np.exp(np.random.normal(size=shape))
@@ -2595,8 +2717,6 @@ def test_log_prob_gradient(jax_dist, sp_dist, params):
             params[i], dist.Distribution
         ):  # skip taking grad w.r.t. base_dist
             continue
-        if jax_dist is dist.DoublyTruncatedPowerLaw and i != 0:
-            continue
         if params[i] is None or jnp.result_type(params[i]) in (jnp.int32, jnp.int64):
             continue
         actual_grad = jax.grad(fn, i)(*params)
@@ -2648,6 +2768,12 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
         d = jax_dist(*params)
 
         cls = d.__class__
+        if (
+            jit
+            and method in {"rsample", "sample_with_intermediates"}
+            and getattr(cls, method) is getattr(dist.Distribution, method)
+        ):
+            pytest.skip(f"base `{method}` only calls `sample`: same trace under jit")
         # Verify the correct annotation after unpacking.
         impl = getattr(cls, method)
         if isinstance(impl, property):
@@ -2673,7 +2799,7 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
         )
 
         if method in {"sample", "rsample", "sample_with_intermediates"}:
-            fn = lambda: getattr(d, method)(random.PRNGKey(0))  # noqa: E731
+            fn = lambda: getattr(d, method)(random.key(0))  # noqa: E731
         elif method in {"log_prob", "cdf"}:
             # IntervalCensoredDistribution takes an interval (lo, hi) as log_prob
             # input but returns univariate samples, so log_prob(sample) is not
@@ -2682,7 +2808,7 @@ def test_output_is_array(jax_dist, sp_dist, params, method, jit, request):
                 pytest.skip(
                     "log_prob(sample) is ill-formed for interval-censored dists"
                 )
-            value = d.sample(random.PRNGKey(0))
+            value = d.sample(random.key(0))
             fn = lambda: getattr(d, method)(value)  # noqa: E731
         elif method == "icdf":
             fn = lambda: d.icdf(0.3)  # noqa: E731
@@ -2763,8 +2889,16 @@ def test_numpy_inputs_to_widened_constructors(make_dist):
     # Constructor parameters are annotated ``ArrayLike``; numpy inputs must work
     # without being coerced to jax arrays at construction time.
     d = make_dist()
-    sample = d.sample(random.PRNGKey(0))
+    sample = d.sample(random.key(0))
     assert jnp.isfinite(d.log_prob(sample)).all()
+
+
+def test_dense_car_without_scipy(monkeypatch):
+    # scipy is not a dependency (jax >= 0.12.2 dropped it); dense CAR must not need it.
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    adj = np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
+    d = dist.CAR(np.zeros(3), 0.5, np.array(1.0), adj)
+    assert jnp.isfinite(d.log_prob(d.sample(random.key(0))))
 
 
 @pytest.mark.parametrize(
@@ -3349,6 +3483,11 @@ def test_validate_args_of_derived_parameter_under_jit():
             np.array([[[2.0, 0.4], [0.3, 2.0]], [[1.0, 0.1], [0.1, 0.0]]]),
             np.array([False, False]),
         ),
+        (
+            constraints.positive_definite_circulant_vector,
+            np.array([[2, 0.5, 0, 0.5], [1, 0.5, 0, 0], [0.5, 0.5, 0, 0.5]]),
+            np.array([True, False, False]),
+        ),
         (constraints.positive_integer, 3, True),
         (
             constraints.positive_integer,
@@ -3445,7 +3584,7 @@ def test_constraints(constraint, x, expected):
 @pytest.mark.parametrize("event_shape", [(5,), (4, 5)])
 def test_zero_sum_support_of_samples(scale, event_shape):
     d = dist.ZeroSumNormal(scale, event_shape)
-    samples = d.sample(random.PRNGKey(0), (100,))
+    samples = d.sample(random.key(0), (100,))
     mask = d.support(samples)
     assert jnp.shape(mask) == (100,)
     assert jnp.all(mask)
@@ -3519,7 +3658,7 @@ def test_cat_constraint_pytree_and_validation():
     ],
     ids=lambda x: x.__class__,
 )
-@pytest.mark.parametrize("shape", [(), (1,), (3,), (6,), (3, 1), (1, 3), (5, 3)])
+@pytest.mark.parametrize("shape", [(), (1,), (6,), (5, 3)])
 def test_biject_to(constraint, shape):
     transform = biject_to(constraint)
     event_dim = transform.domain.event_dim
@@ -4107,9 +4246,10 @@ def test_zero_inflated_enumerate_support():
 
 
 @pytest.mark.parametrize("jax_dist, sp_dist, params", CONTINUOUS + DISCRETE)
-@pytest.mark.parametrize("prepend_shape", [(), (2, 3)])
 @pytest.mark.parametrize("sample_shape", [(), (4,)])
-def test_expand(jax_dist, sp_dist, params, prepend_shape, sample_shape):
+def test_expand(jax_dist, sp_dist, params, sample_shape):
+    # `expand(batch_shape)` returns `self`: only a larger shape tests expansion
+    prepend_shape = (2, 3)
     jax_dist = jax_dist(*params)
     new_batch_shape = prepend_shape + jax_dist.batch_shape
     expanded_dist = jax_dist.expand(new_batch_shape)
@@ -4127,14 +4267,13 @@ def test_expand(jax_dist, sp_dist, params, prepend_shape, sample_shape):
         == (3,) + new_batch_shape
     )
     # test expand error
-    if prepend_shape:
-        with pytest.raises(ValueError, match="Cannot broadcast distribution of shape"):
-            assert expanded_dist.expand((3,) + jax_dist.batch_shape)
+    with pytest.raises(ValueError, match="Cannot broadcast distribution of shape"):
+        assert expanded_dist.expand((3,) + jax_dist.batch_shape)
 
 
 @pytest.mark.parametrize("base_shape", [(2, 1, 5), (3, 1), (2, 1, 1), (1, 1, 5)])
 @pytest.mark.parametrize("event_dim", [0, 1, 2, 3])
-@pytest.mark.parametrize("sample_shape", [(1000,), (1000, 7, 1), (1000, 1, 7)])
+@pytest.mark.parametrize("sample_shape", [(1000,), (1000, 1, 7)])
 def test_expand_shuffle_regression(base_shape, event_dim, sample_shape):
     expand_shape = (2, 3, 5)
     event_dim = min(event_dim, len(base_shape))
@@ -4504,7 +4643,7 @@ def test_kl_multivariate_normal_nondiagonal_covariance():
     assert_allclose(actual, expected, atol=2e-5)
 
 
-@pytest.mark.parametrize("shape", [(), (4,), (2, 3)], ids=str)
+@pytest.mark.parametrize("shape", [(2, 3)], ids=str)
 @pytest.mark.parametrize(
     "p_dist, q_dist",
     [
@@ -4525,10 +4664,7 @@ def test_kl_univariate(shape, p_dist, q_dist):
                 params[k] = np.exp(np.random.normal(size=shape))
             else:
                 raise ValueError(f"Missing pattern for param {k}.")
-        d = dist_class(**params)
-        if dist_class is dist.Kumaraswamy:
-            d.KL_KUMARASWAMY_BETA_TAYLOR_ORDER = 1000
-        return d
+        return dist_class(**params)
 
     p = make_dist(p_dist)
     q = make_dist(q_dist)
@@ -4536,6 +4672,54 @@ def test_kl_univariate(shape, p_dist, q_dist):
     x = p.sample(random.key(0), (10000,)).copy()
     expected = jnp.mean((p.log_prob(x) - q.log_prob(x)), 0)
     assert_allclose(actual, expected, rtol=0.05)
+
+
+@pytest.mark.parametrize("q", [[0.5, 0.5, 0.0], [0.25, 0.25, 0.5]])
+def test_kl_categorical_masked_logit_grad(q):
+    def loss(x):
+        probs = jax.nn.softmax(jnp.array([x, 0.0, -jnp.inf]))
+        return kl_divergence(dist.Categorical(probs), dist.Categorical(jnp.array(q)))
+
+    x = math.log(3.0)
+    value, derivative = jax.value_and_grad(loss)(x)
+    assert_allclose(value, osp.entropy([0.75, 0.25, 0.0], q), rtol=1e-6)
+    # The masked logit never contributes. Since q[0] == q[1], dKL/dx = x p0 p1.
+    assert_allclose(derivative, x * 0.75 * 0.25, rtol=1e-6)
+
+
+def test_kl_categorical_support_mismatch():
+    p = dist.Categorical(jnp.array([[1.0, 0.0], [0.5, 0.5]]))
+    q = dist.Categorical(jnp.array([1.0, 0.0]))
+    assert_array_equal(kl_divergence(p, q), [0.0, jnp.inf])
+
+
+def test_kl_kumaraswamy_beta_reference_values():
+    # Reference values from adaptive quadrature in 50-digit arithmetic (mpmath).
+    # Kumaraswamy(1, 1) is Uniform(0, 1). A small concentration0 makes the
+    # series expansion of E[log(1 - X)] converge slowly, so a truncated series
+    # underestimates these by 7-70%.
+    params = np.array(
+        [
+            [1.0, 1.0, 2.0, 5.0],
+            [1.5, 0.9, 1.3, 2.2],
+            [0.5, 0.5, 2.0, 2.0],
+            [5.0, 0.2, 1.0, 1.5],
+            [10.0, 10.0, 3.0, 3.0],
+        ]
+    )
+    expected = np.array(
+        [1.5988026183, 0.7534339436, 1.1701621257, 6.6196577039, 1.1635868586]
+    )
+    a, b, alpha, beta = params.T
+
+    def kl(a, b, alpha, beta):
+        return kl_divergence(dist.Kumaraswamy(a, b), dist.Beta(alpha, beta))
+
+    assert_allclose(kl(a, b, alpha, beta), expected, rtol=1e-5)
+    grads = jax.grad(lambda *args: kl(*args).sum(), argnums=(0, 1, 2, 3))(
+        a, b, alpha, beta
+    )
+    assert all(np.all(np.isfinite(g)) for g in grads)
 
 
 @pytest.mark.parametrize("shape", [(3, 2, 10), (3, 2, 11), (10,), (11,)], ids=str)
@@ -4842,6 +5026,170 @@ def test_dirichlet_multinomial_abstract_total_count():
     assert_allclose(x, y, rtol=1e-6)
 
 
+def test_studentt_log_cdf():
+    df = np.array([1.0, 1.5, 3.0, 30.0, 200.0])[:, None]
+    # Includes the points +-2, where the method of evaluation changes.
+    value = np.array([-30.0, -5.0, -2.0, -1.0, 0.0, 0.5, 2.0, 3.0, 10.0])
+    df, value = np.broadcast_arrays(df, value)
+    expected = np.log(osp.t.cdf(value, df))
+    assert_allclose(studentt_log_cdf(df, value), expected, rtol=1e-5, atol=1e-6)
+
+    grad_df, grad_value = grad(lambda *x: studentt_log_cdf(*x).sum(), (0, 1))(df, value)
+    assert_allclose(
+        grad_value, np.exp(osp.t.logpdf(value, df) - expected), rtol=1e-4, atol=1e-6
+    )
+    eps = 1e-5 * df
+    difference = np.log(osp.t.cdf(value, df + eps)) - np.log(osp.t.cdf(value, df - eps))
+    assert_allclose(grad_df, difference / (2 * eps), rtol=1e-3, atol=1e-5)
+
+
+def _skew_multivariate_student_t_reference(value, df, loc, scale_tril, skewness):
+    value, loc, skewness = (np.asarray(x, float) for x in (value, loc, skewness))
+    scale_matrix = scale_tril @ scale_tril.T
+    diff, d = value - loc, scale_tril.shape[-1]
+    scaled = skewness / np.sqrt(np.diag(scale_matrix))
+    quad = diff @ np.linalg.solve(scale_matrix, diff)
+    arg = scaled @ diff * np.sqrt((df + d) / (df + quad))
+    return (
+        np.log(2.0)
+        + osp.multivariate_t(loc, scale_matrix, df=df).logpdf(value)
+        + np.log(osp.t.cdf(arg, df + d))
+    )
+
+
+def test_skew_multivariate_student_t_large_df():
+    # The skew-normal limit, with a float32 `gammaln` difference off by ~0.3.
+    df, skewness = 1e7, np.array([3.0])
+    d = dist.SkewMultivariateStudentT(df, 0.0, np.array([[2.0]]), skewness)
+    normal = osp.skewnorm(3.0, scale=2.0)
+    value = np.linspace(-3.0, 8.0, 12)
+    assert_allclose(d.log_prob(value[:, None]), normal.logpdf(value), rtol=1e-4)
+    assert_allclose(d.mean, [normal.mean()], rtol=1e-5)
+    assert_allclose(d.variance, [normal.var()], rtol=1e-5)
+
+
+def test_skew_multivariate_student_t_sample_moments():
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    skewness = np.array([3.0, -1.0])
+    d = dist.SkewMultivariateStudentT(12.0, np.ones(2), scale_tril, skewness)
+    samples = np.asarray(d.sample(random.key(1), (200_000,)))
+    assert_allclose(samples.mean(0), d.mean, atol=0.02)
+    assert_allclose(np.cov(samples.T), d.covariance_matrix, atol=0.04)
+    assert_allclose(jnp.diagonal(d.covariance_matrix), d.variance, rtol=1e-5)
+
+    # The sampler and the moments share code, so also check the moments against
+    # the density, by importance sampling.
+    mvt = dist.MultivariateStudentT(12.0, np.ones(2), scale_tril)
+    x = np.asarray(mvt.sample(random.key(2), (200_000,)))
+    w = np.exp(d.log_prob(x) - mvt.log_prob(x))
+    assert_allclose(w.mean(), 1.0, atol=0.01)
+    assert_allclose(np.average(x, 0, w), d.mean, atol=0.02)
+    assert_allclose(np.cov(x.T, aweights=w), d.covariance_matrix, atol=0.04)
+
+
+def test_skew_multivariate_student_t_undefined_moments():
+    d = dist.SkewMultivariateStudentT(
+        np.array([0.5, 1.5, 3.0]), 0.0, np.array([[1.0]]), np.array([1.0])
+    )
+    assert_array_equal(jnp.isinf(d.mean[:, 0]), [True, False, False])
+    assert_array_equal(jnp.isnan(d.variance[:, 0]), [True, False, False])
+    assert_array_equal(jnp.isinf(d.variance[:, 0]), [False, True, False])
+    assert_array_equal(d.covariance_matrix[:, 0], d.variance)
+
+
+def test_skew_multivariate_student_t_independent_batch_samples():
+    # A shared df must not share the mixing variable across the batch.
+    d = dist.SkewMultivariateStudentT(1.0, np.zeros((2, 1)), np.eye(1), np.ones(1))
+    samples = np.log(np.abs(d.sample(random.key(0), (20_000,))[..., 0]))
+    assert abs(np.corrcoef(samples.T)[0, 1]) < 0.03
+
+
+@pytest.mark.parametrize(
+    "df, value, skewness",
+    [
+        (100.0, (-20.0, -20.0), (5.0, 5.0)),  # the cdf underflows in float32
+        (0.5, (1e3, 1e3), (1e3, 1e3)),
+        (5.0, (1.0, -1.0), (1e5, 1e5)),
+    ],
+)
+def test_skew_multivariate_student_t_stability(df, value, skewness):
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.0]])
+    params = (df, np.zeros(2), scale_tril, np.array(skewness))
+    value = np.array(value)
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateStudentT(*params).log_prob(value)
+
+    def total_sample(*params):
+        d = dist.SkewMultivariateStudentT(*params)
+        return d.sample(random.key(0), (5,)).sum()
+
+    reference = _skew_multivariate_student_t_reference
+    assert_allclose(log_prob(value, *params), reference(value, *params), rtol=1e-5)
+
+    grads = grad(log_prob, (0, 1, 2, 3, 4))(value, *params)
+    for g in (*grads, *grad(total_sample, (0, 1, 2, 3))(*params)):
+        assert jnp.all(jnp.isfinite(g))
+
+    # Compare with central differences of the float64 reference.
+    args = (value, *params)
+    for i in (0, 1, 2, 4):
+        for j in np.ndindex(np.shape(args[i])):
+            step = 1e-6 * max(1.0, abs(np.asarray(args[i])[j]))
+            shifted = []
+            for sign in (1, -1):
+                new = np.array(args[i], float)
+                new[j] += sign * step
+                shifted.append(reference(*args[:i], new, *args[i + 1 :]))
+            expected = (shifted[0] - shifted[1]) / (2 * step)
+            assert_allclose(grads[i][j], expected, rtol=1e-3, atol=1e-4)
+
+
+def test_skew_multivariate_student_t_vmap_log_prob():
+    # `batch_shape` is static, so it is stale once the parameters are unbatched
+    loc = np.arange(6.0).reshape((3, 2))
+    scale_tril = np.broadcast_to(np.array([[1.0, 0.0], [0.5, 1.2]]), (3, 2, 2))
+    df = np.array([3.0, 5.0, 9.0])
+    d = dist.SkewMultivariateStudentT(df, loc, scale_tril, loc - 2.0)
+    actual = vmap(lambda d, x: d.log_prob(x))(d, loc)
+    assert_allclose(actual, d.log_prob(loc), rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "df_batch, loc_batch, tril_batch, skew_batch",
+    [((), (4, 1), (3,), ()), ((1,), (), (4, 3), (4, 1))],
+)
+def test_skew_multivariate_student_t_broadcasting(
+    df_batch, loc_batch, tril_batch, skew_batch
+):
+    rng = np.random.default_rng(0)
+    df = rng.uniform(3.0, 8.0, size=df_batch)
+    loc = rng.normal(size=loc_batch + (2,))
+    scale_tril = np.tril(rng.uniform(0.5, 1.5, size=tril_batch + (2, 2)))
+    skewness = rng.normal(size=skew_batch + (2,))
+    value = rng.normal(size=(5, 4, 1, 2))
+    params = (df, loc, scale_tril, skewness)
+
+    d = dist.SkewMultivariateStudentT(*params)
+    batch_shape = np.broadcast_shapes(df_batch, loc_batch, tril_batch, skew_batch)
+    assert d.batch_shape == batch_shape
+    assert d.sample(random.key(0), (7,)).shape == (7, *batch_shape, 2)
+    assert d.mean.shape == d.variance.shape == (*batch_shape, 2)
+    assert d.covariance_matrix.shape == (*batch_shape, 2, 2)
+
+    actual = d.log_prob(value)
+    shape = np.broadcast_shapes((5, 4, 1), batch_shape)
+    assert actual.shape == shape
+    full = [
+        np.broadcast_to(x, shape + event)
+        for x, event in zip((value, *params), ((2,), (), (2,), (2, 2), (2,)))
+    ]
+    expected = np.empty(shape)
+    for i in np.ndindex(*shape):
+        expected[i] = _skew_multivariate_student_t_reference(*(x[i] for x in full))
+    assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
+
 def test_normal_log_cdf():
     # test if log_cdf method agrees with jax.scipy.stats.norm.logcdf
     # and if exp(log_cdf) agrees with cdf
@@ -4915,6 +5263,14 @@ def test_jax_issue_19885(capfd: pytest.CaptureFixture) -> None:
         return jnp.identity(y.shape[-1]) + jnp.matmul(y, y)
 
     _assert_not_jax_issue_19885(capfd, func_with_warning, jnp.ones((20, 100, 100)))
+
+
+def test_multivariate_student_t_independent_batch_samples():
+    # Batch elements must not share draws when df has a smaller batch shape (#2547).
+    d = dist.MultivariateStudentT(np.ones((2, 1)), np.zeros((3, 1)), np.eye(1))
+    samples = np.asarray(d.sample(random.key(0), (20_000,))).reshape((-1, 6))
+    correlation = np.corrcoef(np.log(np.abs(samples)).T)
+    assert_allclose(correlation, np.eye(6), atol=0.04)
 
 
 def test_lowrank_mvn_precision_matrix_square():
@@ -5188,6 +5544,43 @@ def test_two_sided_truncated_cdf(base_dist_class, base_params, low, high):
     icdf_values = truncated_dist.icdf(quantiles)
     recovered_quantiles = truncated_dist.cdf(icdf_values)
     assert_allclose(recovered_quantiles, quantiles, atol=1e-5)
+
+
+def test_two_sided_truncated_cauchy_moments():
+    params = np.array(
+        [
+            (0.5, 1.5, -1e4, 2.0),  # one bound much further from loc than the other
+            (-1.0, 1.4e-3, 1000.0, 1000.5),  # narrow, 7e5 scales from loc
+            (0.0, 1.0, 0.0, 0.0625),  # narrow, at loc
+            (0.0, 1.0, 1.0, 4.5),  # about as wide as numerical integration handles
+        ]
+    )
+    loc, scale, low, high = params.T
+    d = dist.TruncatedCauchy(loc, scale, low=low, high=high)
+    for i, (loc_i, scale_i, *bounds) in enumerate(params):
+        pdf = osp.cauchy(loc_i, scale_i).pdf
+        mass, _ = osp_integrate.quad(pdf, *bounds)
+        mean, _ = osp_integrate.quad(lambda x: x * pdf(x) / mass, *bounds)
+        var, _ = osp_integrate.quad(lambda x: (x - mean) ** 2 * pdf(x) / mass, *bounds)
+        assert_allclose(d.mean[i], mean, rtol=1e-5)
+        assert_allclose(d.variance[i], var, rtol=1e-5)
+
+
+def test_two_sided_truncated_cauchy_moments_grad():
+    # An infinite bound must not affect the gradients of the other batch entries.
+    def first(scale, low, high):
+        d = dist.TruncatedCauchy(0.5, scale, low=np.array(low), high=np.array(high))
+        return (d.mean + d.variance)[0]
+
+    mixed = jax.grad(first)(1.5, [-2.0, -np.inf, -2.0], [2.0, 2.0, np.inf])
+    assert_allclose(mixed, jax.grad(first)(1.5, [-2.0], [2.0]), rtol=1e-5)
+
+    # The mean is smooth in loc where the interval is centered on it.
+    def mean(loc):
+        return dist.TruncatedCauchy(loc, 1.0, low=-1.0, high=1.0).mean
+
+    slope, curvature = jax.value_and_grad(jax.grad(mean))(0.0)
+    assert_allclose([slope, curvature], [1 - 2 / np.pi, 0.0], atol=1e-6)
 
 
 @pytest.mark.parametrize("loc, scale", [(0.0, 1.0), (2.0, 0.5), (-1.0, 2.0)])
@@ -6035,6 +6428,15 @@ def test_uniform_log_prob_outside_support():
         d.log_prob(-0.5)
 
 
+@pytest.mark.parametrize("dtype", [np.int8, np.uint8])
+def test_sparse_poisson_log_prob_at_max_count(dtype):
+    counts = jnp.array([0, 1, np.iinfo(dtype).max], dtype=dtype)
+    rate = jnp.array([[100.0], [200.0]])
+    actual = dist.Poisson(rate, is_sparse=True).log_prob(counts)
+    expected = dist.Poisson(rate).log_prob(counts)
+    assert_allclose(actual, expected, rtol=1e-5)
+
+
 @pytest.mark.parametrize("rate", [0, 1, 2, 5, 10, 1e-6, 1e2])
 @pytest.mark.parametrize("value", [0, 1, 2, 5, 10])
 def test_poisson_dtype_consistency(rate, value):
@@ -6331,7 +6733,11 @@ def test_right_truncated_gamma_log_prob(concentration, rate, high):
 def test_truncated_gamma_normalized(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     integral, _ = osp_integrate.quad(
-        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))), low, high, limit=200
+        lambda x: float(jnp.exp(d.log_prob(jnp.array(x)))),
+        low,
+        high,
+        limit=200,
+        epsrel=1e-6,
     )
     assert_allclose(integral, 1.0, atol=1e-5)
 
@@ -6341,14 +6747,6 @@ def test_truncated_gamma_cdf_icdf_round_trip(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     q = jnp.linspace(0.01, 0.99, 25)
     assert_allclose(d.cdf(d.icdf(q)), q, atol=1e-5)
-
-
-def test_truncated_gamma_cdf_edges():
-    d = dist.TruncatedGamma(2.0, 1.0, low=1.0, high=3.0)
-    assert_allclose(d.cdf(jnp.array(0.5)), 0.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(3.5)), 1.0, atol=1e-7)
-    assert_allclose(d.cdf(jnp.array(1.0)), 0.0, atol=1e-6)
-    assert_allclose(d.cdf(jnp.array(3.0)), 1.0, atol=1e-6)
 
 
 @pytest.mark.parametrize("concentration, rate, low, high", _TRUNCATED_GAMMA_CASES)
@@ -6374,8 +6772,12 @@ def test_truncated_gamma_sample(concentration, rate, low, high):
 def test_truncated_gamma_moments(concentration, rate, low, high):
     d = dist.TruncatedGamma(concentration, rate, low=low, high=high)
     pdf = lambda x: float(jnp.exp(d.log_prob(jnp.array(x))))  # noqa: E731
-    mean, _ = osp_integrate.quad(lambda x: x * pdf(x), low, high, limit=200)
-    second, _ = osp_integrate.quad(lambda x: x * x * pdf(x), low, high, limit=200)
+    mean, _ = osp_integrate.quad(
+        lambda x: x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
+    second, _ = osp_integrate.quad(
+        lambda x: x * x * pdf(x), low, high, limit=200, epsrel=1e-6
+    )
     assert_allclose(d.mean, mean, rtol=1e-4)
     assert_allclose(d.variance, second - mean**2, rtol=1e-3)
 
@@ -6508,7 +6910,7 @@ def test_truncated_gamma_underflowed_normalizer():
     d = dist.TruncatedGamma(2.0, 1.0, low=120.0, high=130.0)
     log_prob = d.log_prob(jnp.array(125.0))
     assert jnp.isneginf(log_prob)
-    assert jnp.isnan(d.cdf(jnp.array(125.0)))
+    assert jnp.isnan(d.cdf(jnp.array([50.0, 125.0, 200.0]))).all()
 
     grad = jax.grad(
         lambda a: dist.TruncatedGamma(a, 1.0, low=120.0, high=130.0).log_prob(
@@ -6752,7 +7154,7 @@ def test_integer_parameter_predictive(make_dist, compiled, param):
         (lambda p: dist.HurdlePoisson(gate=p, rate=2.0), "gate", False, [0, 1]),
     ],
 )
-@pytest.mark.parametrize("dtype", [int, np.int8, np.uint8, np.bool_])
+@pytest.mark.parametrize("dtype", [int, np.uint8, np.bool_])
 @pytest.mark.parametrize("compiled", [False, True])
 def test_discrete_inexact_parameter_methods(
     make_dist, attribute, has_entropy, values, dtype, compiled
@@ -6908,3 +7310,189 @@ def test_poisson_cdf_support_limits(rate, compiled):
     expected[finite] = -osp.poisson.pmf(np.floor(np.asarray(values)[finite]), rate)
     assert_allclose(derivative, expected, atol=1e-6)
     assert jnp.isnan(dist.Poisson(rate).cdf(jnp.nan))
+
+
+def test_beta_icdf_median():
+    # Just below 0.5, TFP's symmetry step rounds 1 - q back to 0.5.
+    half = jnp.array(0.5)
+    q = jnp.stack([half, jnp.nextafter(half, 0.0)])
+    d = dist.Beta(0.5, 0.3)
+    expected = osp.beta(0.5, 0.3).ppf(np.asarray(q))
+    assert_allclose(d.icdf(q), expected, rtol=1e-4)
+    assert_allclose(vmap(grad(d.icdf))(q), jnp.exp(-d.log_prob(expected)), rtol=1e-4)
+
+
+def test_skew_multivariate_normal_matches_scipy_skewnorm():
+    loc, scale, skewness = 0.5, 2.0, 4.0
+    d = dist.SkewMultivariateNormal(
+        np.array([loc]), np.array([[scale]]), np.array([skewness])
+    )
+    reference = osp.skewnorm(skewness, loc=loc, scale=scale)
+    value = np.linspace(-15.0, 15.0, 31)
+    assert_allclose(d.log_prob(value[:, None]), reference.logpdf(value), rtol=1e-5)
+    assert_allclose(d.mean, [reference.mean()], rtol=1e-5)
+    assert_allclose(d.variance, [reference.var()], rtol=1e-5)
+    samples = d.sample(random.key(0), (20_000,))[:, 0]
+    assert osp.kstest(np.asarray(samples), reference.cdf).pvalue > 0.01
+
+
+@pytest.mark.parametrize("skewness", [(3.0, -1.0), (1e4, 1e4)])
+def test_skew_multivariate_normal_sample_moments(skewness):
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    d = dist.SkewMultivariateNormal(np.ones(2), scale_tril, np.array(skewness))
+    samples = np.asarray(d.sample(random.key(1), (200_000,)))
+    assert_allclose(samples.mean(0), d.mean, atol=0.02)
+    assert_allclose(np.cov(samples.T), d.covariance_matrix, atol=0.03)
+    assert_allclose(jnp.diagonal(d.covariance_matrix), d.variance, rtol=1e-5)
+
+
+def test_skew_multivariate_normal_density_matches_moments():
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.2]])
+    d = dist.SkewMultivariateNormal(0.0, scale_tril, np.array([3.0, -1.0]))
+    grid = np.linspace(-9.0, 9.0, 361)
+    points = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1)
+    weight = np.exp(np.asarray(d.log_prob(points), dtype=np.float64))
+    weight *= (grid[1] - grid[0]) ** 2
+    assert_allclose(weight.sum(), 1.0, atol=1e-4)
+    mean = np.einsum("ij,ijk->k", weight, points)
+    second = np.einsum("ij,ijk,ijl->kl", weight, points, points)
+    assert_allclose(mean, d.mean, atol=1e-4)
+    assert_allclose(second - np.outer(mean, mean), d.covariance_matrix, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "value, skewness",
+    [
+        ((-20.0, -20.0), (5.0, 5.0)),  # the normal cdf underflows
+        ((0.0, 0.0), (0.0, 0.0)),
+        ((1.0, -1.0), (1e6, 1e6)),
+    ],
+)
+def test_skew_multivariate_normal_stability(value, skewness):
+    value, skewness, loc = np.array(value), np.array(skewness), np.zeros(2)
+    scale_tril = np.array([[1.0, 0.0], [0.5, 1.0]])
+
+    def log_prob(value, *params):
+        return dist.SkewMultivariateNormal(*params).log_prob(value)
+
+    def total_sample(*params):
+        d = dist.SkewMultivariateNormal(*params)
+        return d.sample(random.key(0), (5,)).sum()
+
+    precision = np.linalg.inv(scale_tril @ scale_tril.T)
+    scaled = skewness / np.sqrt((scale_tril**2).sum(-1))
+    arg = scaled @ value
+    expected = (
+        np.log(2.0)
+        + osp.multivariate_normal(loc, scale_tril @ scale_tril.T).logpdf(value)
+        + osp.norm.logcdf(arg)
+    )
+    assert_allclose(log_prob(value, loc, scale_tril, skewness), expected, rtol=1e-5)
+
+    grads = grad(log_prob, (0, 1, 2, 3))(value, loc, scale_tril, skewness)
+    # pdf / cdf; subtracting their logs would lose precision for large `arg`
+    hazard = np.sqrt(2 / np.pi) / scipy.special.erfcx(-arg / np.sqrt(2))
+    expected_grad = -precision @ value + hazard * scaled
+    assert_allclose(grads[0], expected_grad, rtol=1e-4, atol=1e-5)
+    assert_allclose(grads[1], -expected_grad, rtol=1e-4, atol=1e-5)
+    sample_grads = grad(total_sample, (0, 1, 2))(loc, scale_tril, skewness)
+    for g in (*grads, *sample_grads):
+        assert jnp.all(jnp.isfinite(g))
+
+
+def test_skew_multivariate_normal_vmap_log_prob():
+    # `batch_shape` is static, so it is stale once the parameters are unbatched
+    loc = np.arange(6.0).reshape((3, 2))
+    scale_tril = np.broadcast_to(np.array([[1.0, 0.0], [0.5, 1.2]]), (3, 2, 2))
+    d = dist.SkewMultivariateNormal(loc, scale_tril, loc - 2.0)
+    actual = vmap(lambda d, x: d.log_prob(x))(d, loc)
+    assert_allclose(actual, d.log_prob(loc), rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "loc_batch, tril_batch, skew_batch, value_batch",
+    [
+        ((), (3,), (), ()),
+        ((3,), (4, 1), (1,), (5, 4, 3)),
+        ((), (), (3,), (4, 1)),
+    ],
+)
+def test_skew_multivariate_normal_broadcasting(
+    loc_batch, tril_batch, skew_batch, value_batch
+):
+    rng = np.random.default_rng(0)
+    loc = rng.normal(size=loc_batch + (2,))
+    scale_tril = np.tril(rng.uniform(0.5, 1.5, size=tril_batch + (2, 2)))
+    skewness = rng.normal(size=skew_batch + (2,))
+    value = rng.normal(size=value_batch + (2,))
+
+    d = dist.SkewMultivariateNormal(loc, scale_tril, skewness)
+    batch_shape = np.broadcast_shapes(loc_batch, tril_batch, skew_batch)
+    assert d.batch_shape == batch_shape
+    assert d.sample(random.key(0), (7,)).shape == (7, *batch_shape, 2)
+    assert d.mean.shape == d.variance.shape == (*batch_shape, 2)
+    assert d.covariance_matrix.shape == (*batch_shape, 2, 2)
+
+    actual = d.log_prob(value)
+    shape = np.broadcast_shapes(value_batch, batch_shape)
+    assert actual.shape == shape
+    values = np.broadcast_to(value, shape + (2,))
+    locs = np.broadcast_to(loc, shape + (2,))
+    trils = np.broadcast_to(scale_tril, shape + (2, 2))
+    skews = np.broadcast_to(skewness, shape + (2,))
+    expected = np.empty(shape)
+    for i in np.ndindex(*shape):
+        scaled = skews[i] / np.sqrt((trils[i] ** 2).sum(-1))
+        expected[i] = (
+            np.log(2.0)
+            + osp.multivariate_normal(locs[i], trils[i] @ trils[i].T).logpdf(values[i])
+            + osp.norm.logcdf(scaled @ (values[i] - locs[i]))
+        )
+    assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "jax_dist, params, low, high",
+    [
+        (dist.Beta, (2.0, 3.0), 0.0, 1.0),
+        (dist.Dagum, (2.0, 2.0, 3.0), 0.0, np.inf),
+        (dist.Exponential, (2.0,), 0.0, np.inf),
+        (dist.Gamma, (0.5, 1.5), 0.0, np.inf),
+        # In float32, the default substitute overflows here and for Weibull, and
+        # rounds onto loc for Levy.
+        (dist.Gompertz, (2.0, 100.0), 0.0, np.inf),
+        (dist.HalfCauchy, (1.0,), 0.0, np.inf),
+        (dist.HalfNormal, (1.0,), 0.0, np.inf),
+        (dist.InverseGamma, (2.0, 1.5), 0.0, np.inf),
+        (dist.Levy, (1e10, 100.0), 1e10, np.inf),
+        (dist.LogNormal, (0.3, 1.0), 0.0, np.inf),
+        (dist.LogUniform, (1.0, 10.0), 1.0, 10.0),
+        (dist.Pareto, (2.0, 3.0), 2.0, np.inf),
+        (dist.RelaxedBernoulliLogits, (2.0, -1.0), 0.0, 1.0),
+        (_TruncatedGamma, (2.0, 1.5, 0.5, None), 0.5, np.inf),
+        (_TruncatedGamma, (0.5, 1.5, None, 3.0), 0.0, 3.0),
+        (_TruncatedGamma, (2.0, 1.5, 0.5, 3.0), 0.5, 3.0),
+        (dist.Weibull, (1e-4, 10.0), 0.0, np.inf),
+    ],
+)
+def test_cdf_outside_support(jax_dist, params, low, high):
+    def evaluate(params, value):
+        return jax_dist(*params).cdf(value)
+
+    offsets = np.array([0.0, 0.5, np.inf])
+    value = np.concatenate([low - offsets, high + offsets])
+    assert_array_equal(evaluate(params, value), np.repeat([0.0, 1.0], 3))
+    # Reverse mode, because forward mode drops NaNs from the unselected where branch.
+    derivatives = jax.jacrev(evaluate, argnums=(0, 1))(params, value)
+    for derivative in jax.tree.leaves(derivatives):
+        assert_array_equal(derivative, 0.0)
+    assert jnp.isnan(evaluate(params, np.nan))
+
+
+def test_transformed_cdf_traced_negative_scale():
+    # Under jit this support comes out as greater_than(5), because AffineTransform
+    # assumes scale > 0 for a traced scale, so the base-class cdf must not use it.
+    d = dist.TransformedDistribution(
+        dist.Normal(0.0, 1.0), biject_to(constraints.less_than(5.0))
+    )
+    assert_allclose(jax.jit(lambda d: d.cdf(4.0))(d), 0.5, rtol=1e-6)

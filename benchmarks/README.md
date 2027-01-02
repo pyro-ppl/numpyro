@@ -52,7 +52,7 @@ def nuts_eight_schools():
     )
 
     def run():
-        mcmc.run(random.PRNGKey(0), **data)
+        mcmc.run(random.key(0), **data)
         return mcmc.get_samples()
 
     return run

@@ -40,9 +40,15 @@ def wrap_fn(fn, substitute_stack):
                     seeded_fn = handlers.condition(seeded_fn, condition_fn=subs_fn)
                 elif subs_type == "substitute":
                     seeded_fn = handlers.substitute(seeded_fn, substitute_fn=subs_fn)
+                elif subs_type == "replay":
+                    seeded_fn = handlers.replay(seeded_fn, trace=subs_map)
                 elif subs_type == "scope":
                     seeded_fn = subs_map._wrap(seeded_fn)
                     scopes.append(subs_map)
+                else:
+                    raise NotImplementedError(
+                        f"Unsupported substitute_stack entry: {subs_type}"
+                    )
 
             if scopes:
                 seeded_fn = handlers._ControlFlowUnscope(seeded_fn, scopes)

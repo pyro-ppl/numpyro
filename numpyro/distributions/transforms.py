@@ -262,19 +262,19 @@ class AffineTransform(Transform[NumLike]):
         if self.domain is constraints.real:
             return constraints.real
         elif isinstance(self.domain, constraints.greater_than):
-            if not_jax_tracer(self.scale) and np.all(np.less(self.scale, 0)):
+            if not_jax_tracer(self.scale) and np.all(np.asarray(self.scale) < 0):
                 return constraints.less_than(self(self.domain.lower_bound))
             # we suppose scale > 0 for any tracer
             else:
                 return constraints.greater_than(self(self.domain.lower_bound))
         elif isinstance(self.domain, constraints.less_than):
-            if not_jax_tracer(self.scale) and np.all(np.less(self.scale, 0)):
+            if not_jax_tracer(self.scale) and np.all(np.asarray(self.scale) < 0):
                 return constraints.greater_than(self(self.domain.upper_bound))
             # we suppose scale > 0 for any tracer
             else:
                 return constraints.less_than(self(self.domain.upper_bound))
         elif isinstance(self.domain, constraints.interval):
-            if not_jax_tracer(self.scale) and np.all(np.less(self.scale, 0)):
+            if not_jax_tracer(self.scale) and np.all(np.asarray(self.scale) < 0):
                 return constraints.interval(
                     self(self.domain.upper_bound), self(self.domain.lower_bound)
                 )

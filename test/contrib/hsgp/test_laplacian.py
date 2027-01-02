@@ -95,6 +95,22 @@ def test_sqrt_eigenvalues(ell: float | int, m: int | list[int], dim: int):
 
 
 @pytest.mark.parametrize(
+    "ell",
+    [np.float32(2.0), np.int64(2), np.array(2.0)],
+    ids=["np-float32", "np-int64", "0d-array"],
+)
+def test_sqrt_eigenvalues_scalar_types(ell):
+    actual = sqrt_eigenvalues(ell=ell, m=np.int64(3), dim=2)
+    expected = sqrt_eigenvalues(ell=2.0, m=3, dim=2)
+    assert jnp.allclose(actual, expected)
+
+
+def test_eigenfunctions_low_precision_x():
+    x = jnp.linspace(-1, 1, 5, dtype=jnp.bfloat16)
+    assert eigenfunctions(x, ell=1.2, m=3).dtype == jnp.result_type(float)
+
+
+@pytest.mark.parametrize(
     argnames="x, ell, m",
     argvalues=[
         (np.linspace(0, 1, 10), 1, 1),
@@ -134,6 +150,7 @@ def test_eigenfunctions(x: ArrayLike, ell: float | int, m: int | list[int]):
         (np.array([1, 1])[..., None], 2, False),
         (np.array([1, 1]), 2, True),
         (np.array([1, 1]), 2, True),
+        ((1, 1), 2, True),
         ([1, 1], 1, True),
         (np.array([1, 1]), 1, True),
         (np.array([1, 1]), 1, True),
@@ -147,11 +164,13 @@ def test_eigenfunctions(x: ArrayLike, ell: float | int, m: int | list[int]):
         "ell-jax-array",
         "ell-array-fail",
         "ell-jax-array-fail",
+        "ell-tuple-fail",
         "dim-fail",
         "dim-fail-array",
         "dim-fail-jax",
     ],
 )
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_convert_ell(ell, dim, xfail):
     if xfail:
         with pytest.raises(ValueError):

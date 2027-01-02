@@ -130,7 +130,7 @@ class ELBO:
     ) -> LossWithMutableState:
         """
         Like :meth:`loss` but also update and return the mutable state, which stores the
-        values at :func:`~numpyro.mutable` sites.
+        values at :func:`~numpyro.primitives.mutable` sites.
 
         :param jax.random.key rng_key: random number generator seed.
         :param dict param_map: dictionary of current parameter values keyed by site
@@ -889,9 +889,11 @@ class TraceGraph_ELBO(ELBO):
             for node, cost in downstream_costs.items():
                 guide_site = guide_trace[node]
                 downstream_cost = cost.sum_to(guide_site["cond_indep_stack"])
-                surrogate = jnp.sum(
-                    guide_site["log_prob"] * stop_gradient(downstream_cost)
-                )
+                # The downstream cost already carries the scale of each cost term
+                # (handlers.scale, plate subsampling), so the score function must
+                # be the unscaled log density, as in Pyro's ScoreParts.
+                score_function = guide_site["fn"].log_prob(guide_site["value"])
+                surrogate = jnp.sum(score_function * stop_gradient(downstream_cost))
                 elbo = elbo + surrogate - stop_gradient(surrogate)
 
             return elbo
@@ -942,6 +944,20 @@ def get_importance_trace_enum(
         model = substitute(replay(model, guide_trace), data=params)
         model_trace = _trace(model).get_trace(*args, **kwargs)
 
+    # under `enum`, `scan` unrolls its first steps and does not replay the others
+    scanned = {
+        name.replace("_PREV_", ""): site["infer"].get("_scan_id")
+        for name, site in (*model_trace.items(), *guide_trace.items())
+        if site["type"] == "sample" and "_PREV_" in name
+    }
+    if any(
+        site["type"] == "sample" and name.replace("_PREV_", "") in scanned
+        for name, site in guide_trace.items()
+    ):
+        raise NotImplementedError(
+            "TraceEnum_ELBO does not support guides for the latent sites of `scan`."
+        )
+
     sum_vars: frozenset[str] = frozenset()
     for is_model, tr in zip((True, False), (model_trace, guide_trace)):
         for name, site in tr.items():
@@ -990,9 +1006,52 @@ def get_importance_trace_enum(
                         log_prob = site["fn"].log_prob(value, intermediates)
                     else:
                         log_prob = site["fn"].log_prob(value)
+                    if not dim_to_name:
+                        # a `scan` with one step left has a time dimension of size 1
+                        log_prob = jnp.squeeze(log_prob)
+                    elif name in scanned and model_deps[name]:
+                        # Names only matter for sites with dependencies: the others are
+                        # summed alone. Time is the first dimension, without a name if one
+                        # step is left. But another site can already own it, and `scan`
+                        # names the wrong one for some distributions (e.g. `numpyro.factor`).
+                        # With one step left, that is harmless for the dimension of a `plate`.
+                        ndim, steps_left = jnp.ndim(log_prob), jnp.shape(log_prob)[0]
+                        time_dims = [
+                            dim
+                            for dim, var in dim_to_name.items()
+                            if var.startswith("_time_")
+                            and (steps_left > 1 or dim < -max_plate_nesting)
+                        ]
+                        if time_dims != ([-ndim] if steps_left > 1 else []):
+                            raise NotImplementedError(
+                                "TraceEnum_ELBO cannot identify the time dimension of the"
+                                f" `scan` site '{name}'. If it does not use all the"
+                                " enumerated sites outside of the `scan`, try sampling"
+                                " the unused ones first, adding them to its parameters"
+                                " multiplied by 0, or increasing `max_plate_nesting`."
+                            )
                     site["log_prob"] = to_funsor(
                         log_prob, output=funsor.Real, dim_to_name=dim_to_name
                     )
+                    root = name.replace("_PREV_", "")
+                    scan_id = scanned.get(root)
+                    # the sites of earlier steps have more `_PREV_` prefixes, and the
+                    # enumerated dimensions lose their names when their `scan` ends
+                    if any(
+                        var.count("_PREV_") > name.count("_PREV_")
+                        for var in site["log_prob"].inputs
+                    ) or (
+                        is_model
+                        and any(
+                            scanned.get(dep, scan_id) is not scan_id
+                            for dep in model_deps[root]
+                        )
+                    ):
+                        raise NotImplementedError(
+                            f"TraceEnum_ELBO does not support '{name}', which may depend"
+                            " on enumerated sites of a previous step of `scan`, or of a"
+                            " `scan` that has ended."
+                        )
 
                 # compute log measure
                 if not is_model or not (site["is_observed"] or (name in guide_trace)):
@@ -1013,6 +1072,8 @@ def get_importance_trace_enum(
                     # dice factor
                     if not site["infer"].get("enumerate") == "parallel":
                         log_measure = log_measure - funsor.ops.detach(log_measure)
+                    if not dim_to_name:
+                        log_measure = jnp.squeeze(log_measure)
                     site["log_measure"] = to_funsor(
                         log_measure, output=funsor.Real, dim_to_name=dim_to_name
                     )
@@ -1100,6 +1161,10 @@ class TraceEnum_ELBO(ELBO):
     .. note:: Currently, the objective does not support AutoContinous guides.
         We recommend users to use AutoNormal guide as an alternative auto solution.
 
+    .. warning:: Guides for the latent sites of
+        :func:`~numpyro.contrib.control_flow.scan` are not supported, and neither are
+        sites that depend on its enumerated sites from a previous step or after it ends.
+
     References
 
     [1] `Storchastic: A Framework for General Stochastic Automatic Differentiation`,
@@ -1126,6 +1191,40 @@ class TraceEnum_ELBO(ELBO):
         super().__init__(
             num_particles=num_particles, vectorize_particles=vectorize_particles
         )
+
+    @staticmethod
+    def align_scan_deps(
+        deps: dict[str, frozenset[str]], trace: TraceT
+    ) -> dict[str, frozenset[str]]:
+        """
+        Rename the dependencies of the sample sites, traced without ``enum``, to the
+        sites of the enumerated ``trace``.
+
+        Under ``enum``, :func:`~numpyro.contrib.control_flow.scan` unrolls its first
+        steps into sites named ``_PREV_<name>``: the earlier the step, the more
+        ``_PREV_`` prefixes. Without ``enum``, a site and its dependencies
+        appear under their plain names, so each step is matched by its name without
+        ``_PREV_`` and its number of ``_PREV_`` prefixes. A dependency with no site
+        of the same step in ``trace`` keeps its name.
+
+        :param dict deps: the non-reparameterizable dependencies of each sample site,
+            keyed by the site names without ``_PREV_``, as returned by
+            ``get_nonreparam_deps``.
+        :param dict trace: an enumerated trace.
+        :return: the dependencies keyed by the names of the sample sites of
+            ``trace``.
+        :rtype: dict
+        """
+        # (name without `_PREV_`, number of `_PREV_`) -> name in `trace`
+        sites = {
+            (name.replace("_PREV_", ""), name.count("_PREV_")): name
+            for name, site in trace.items()
+            if site["type"] == "sample"
+        }
+        return {
+            name: frozenset(sites.get((dep, shift), dep) for dep in deps[root])
+            for (root, shift), name in sites.items()
+        }
 
     def loss(
         self,
@@ -1175,6 +1274,8 @@ class TraceEnum_ELBO(ELBO):
                 _model_deps,
                 guide_desc,
             )
+
+            _model_deps = self.align_scan_deps(_model_deps, model_trace)
 
             # TODO: fix the check of model/guide distribution shapes
             # check_model_guide_match(model_trace, guide_trace)

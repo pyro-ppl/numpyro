@@ -55,7 +55,7 @@ class SDVI(StochasticSupportInference):
         sdvi_result = sdvi.run(random.key(0))
 
     :param model: Python callable containing Pyro primitives :mod:`~numpyro.primitives`.
-    :param optimizer:  An instance of :class:`~numpyro.optim._NumpyroOptim`, a
+    :param optimizer:  An instance of :class:`~numpyro.optim._NumPyroOptim`, a
         ``jax.example_libraries.optimizers.Optimizer`` or an Optax
         ``GradientTransformation``. Gets passed to :class:`~numpyro.infer.SVI`.
     :param int svi_num_steps: Number of steps to run SVI for each SLP.

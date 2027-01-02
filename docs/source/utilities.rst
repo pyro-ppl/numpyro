@@ -56,6 +56,10 @@ constrain_fn
 ------------
 .. autofunction:: numpyro.infer.util.constrain_fn
 
+init_params_from_values
+-----------------------
+.. autofunction:: numpyro.infer.util.init_params_from_values
+
 unconstrain_fn
 --------------
 .. autofunction:: numpyro.infer.util.unconstrain_fn
@@ -63,6 +67,10 @@ unconstrain_fn
 potential_energy
 ----------------
 .. autofunction:: numpyro.infer.util.potential_energy
+
+get_potential_fn
+----------------
+.. autofunction:: numpyro.infer.util.get_potential_fn
 
 log_likelihood
 --------------
@@ -80,6 +88,41 @@ find_valid_initial_params
 
 Initialization Strategies
 -------------------------
+
+Initialization strategies can be supplied as callables:
+
+- A per-site function ``f(site)`` receives ``site`` positionally. It may be called
+  for any site handled by :class:`~numpyro.handlers.substitute`: ``sample``
+  (including observed samples), ``plate``, ``param``, ``deterministic`` and
+  ``mutable`` sites. Any return value other than ``None`` replaces that site's
+  value and must have the site's full shape
+  (``site["kwargs"]["sample_shape"] + site["fn"].shape()``, which includes plate
+  dimensions); it is not broadcast. For an unobserved sample site, a value that
+  does not fit raises a ``ValueError``. Return ``None`` to leave a site unchanged.
+  Built-in strategies initialize unobserved continuous sample sites and return
+  ``None`` for other sites. For example, customize an unobserved sample and
+  delegate all other sites to a built-in:
+
+  .. code-block:: python
+
+      import jax.numpy as jnp
+
+      from numpyro.infer import init_to_uniform
+
+      def my_init(site):
+          if (
+              site["type"] == "sample"
+              and not site["is_observed"]
+              and site["name"] == "x"
+          ):
+              return jnp.full(site["fn"].shape(), 3.0)
+          return init_to_uniform(site, radius=0.5)
+
+- A callable accepting no arguments (for example, ``init_to_uniform`` or
+  ``f(site=None, ...)``) is treated as a factory and must return a per-site
+  function. This also applies to callables accepting ``*args``.
+- :class:`functools.partial` objects are always used as per-site functions,
+  even if they can be called without arguments.
 
 init_to_feasible
 ^^^^^^^^^^^^^^^^
@@ -113,6 +156,22 @@ Tensor Indexing
     :undoc-members:
     :show-inheritance:
     :member-order: bysource
+
+Gaussian factors
+----------------
+
+.. automodule:: numpyro.ops.gaussian
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+Gamma-Gaussian factors
+----------------------
+
+.. automodule:: numpyro.ops.gamma_gaussian
+    :members:
+    :undoc-members:
+    :show-inheritance:
 
 Model Inspection
 ----------------

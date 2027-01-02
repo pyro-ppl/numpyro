@@ -1804,7 +1804,7 @@ class Poisson(Distribution):
             rate = jnp.broadcast_to(rate, shape).reshape(-1)
             nonzero = np.broadcast_to(jax.device_get(value) > 0, shape).reshape(-1)
             value = jnp.broadcast_to(value, shape).reshape(-1)
-            sparse_value = value[nonzero]
+            sparse_value = jnp.astype(value[nonzero], ftype)
             sparse_rate = rate[nonzero]
             return (
                 jnp.asarray(-rate, dtype=ftype)
@@ -2462,7 +2462,7 @@ class GeometricProbs(Distribution):
         .. math::
             X = \left\lfloor \frac{\log(1-U)}{\log(1-p)} \right\rfloor.
 
-        :param key: JAX PRNGKey for reproducibility.
+        :param key: JAX PRNG key for reproducibility.
         :type key: jax.Array
         :param sample_shape: The shape of the samples to be generated.
         :type sample_shape: tuple[int, ...]
