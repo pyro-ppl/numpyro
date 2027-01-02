@@ -1218,6 +1218,15 @@ CONTINUOUS = [
     T(dist.Dagum, 2.0, np.array([1.0, 2.0, 10.0]), 4.0),
     T(dist.Dagum, 2.0, 3.0, np.array([0.5, 2.0, 1.0])),
     T(dist.Dagum, np.array([5.0, 2.0, 10.0]), 3.0, 5.0),
+    T(dist.SchechterMag, -1.25, -20.5, -24.0, -16.0),
+    T(dist.SchechterMag, np.array([-1.3, -0.5]), -20.5, -24.0, -16.0),
+    T(
+        dist.SchechterMag,
+        -1.25,
+        -20.5,
+        np.array([-24.0, -25.0]),
+        np.array([-16.0, -15.0]),
+    ),
     T(dist.HurdleGamma, 0.35, 2.0, 1.0),
     T(
         dist.HurdleGamma,
@@ -2648,6 +2657,81 @@ def test_gamma_poisson_mixed_finite_and_infinite_rates():
     )
     assert_allclose(distribution.variance, jnp.array([0.75, 0.0]))
     assert_allclose(distribution.cdf(jnp.zeros(2)), jnp.array([2 / 3, 1.0]), atol=1e-6)
+
+
+def _schechter_mag_kernel(m, alpha, m_star):
+    x = 10.0 ** (0.4 * (m_star - m))
+    return x ** (alpha + 1.0) * np.exp(-x)
+
+
+@pytest.mark.parametrize("alpha", [-2.5, -1.0, 0.7])
+@pytest.mark.parametrize("low, high", [(-24.0, -16.0), (-22.0, -18.0)])
+def test_schechter_mag_matches_quadrature(alpha, low, high):
+    m_star = -20.5
+    d = dist.SchechterMag(alpha, m_star, low, high)
+    args = (alpha, m_star)
+    mass, _ = osp_integrate.quad(_schechter_mag_kernel, low, high, args=args)
+    values = np.arange(low + 1.0, high)
+    expected_log_prob = np.log(_schechter_mag_kernel(values, *args) / mass)
+    expected_cdf = [
+        osp_integrate.quad(_schechter_mag_kernel, low, v, args=args)[0] / mass
+        for v in values
+    ]
+    expected_log_normalization = np.log(0.4 * np.log(10.0) * mass)
+    tol = 2e-5 if jnp.result_type(float) == jnp.float32 else 1e-7
+    assert_allclose(d.log_prob(values), expected_log_prob, rtol=tol, atol=tol)
+    assert_allclose(d.cdf(values), expected_cdf, rtol=tol, atol=tol)
+    assert_allclose(d.log_normalization, expected_log_normalization, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("alpha", [-1.0, -1.0001, -0.9999, -2.0])
+def test_schechter_mag_alpha_gradient_near_integer_slopes(alpha):
+    # An incomplete-gamma normalizer has removable singularities at integer slopes
+    # and cancels around them in single precision, most visibly on a narrow support.
+    m_star, low, high, value = -20.5, -22.0, -18.0, -20.0
+    args = (alpha, m_star)
+    mass, _ = osp_integrate.quad(_schechter_mag_kernel, low, high, args=args)
+
+    def make(a):
+        return dist.SchechterMag(a, m_star, low, high)
+
+    def log_x(m):
+        return 0.4 * np.log(10.0) * (m_star - m)
+
+    def pdf(m):
+        return _schechter_mag_kernel(m, *args) / mass
+
+    mean_log_x, _ = osp_integrate.quad(lambda m: log_x(m) * pdf(m), low, high)
+
+    # Score identity: d log_prob / d alpha = log x(value) - E[log x].
+    log_prob_grad = jax.grad(lambda a: make(a).log_prob(value))(alpha)
+    assert_allclose(log_prob_grad, log_x(value) - mean_log_x, rtol=1e-3)
+
+    # Implicit differentiation of cdf(icdf(q)) = q.
+    median, icdf_grad = jax.value_and_grad(lambda a: make(a).icdf(0.5))(alpha)
+    median = float(median)
+    cdf_grad, _ = osp_integrate.quad(
+        lambda m: (log_x(m) - mean_log_x) * pdf(m), low, median
+    )
+    assert_allclose(icdf_grad, -cdf_grad / pdf(median), rtol=1e-3)
+
+
+def test_schechter_mag_support_far_bright_of_m_star():
+    # Default NUTS initialization draws m_star in (-2, 2), some 20 magnitudes faint
+    # of a galaxy sample. The density is then a spike at `high` that tends to an
+    # exponential in `high - m` with rate 0.4 ln(10) x(high).
+    alpha, low, high = -1.25, -24.0, -16.0
+    mag_to_log = 0.4 * np.log(10.0)
+
+    def log_prob_at_high(m_star):
+        return dist.SchechterMag(alpha, m_star, low, high).log_prob(high)
+
+    log_prob, grad = jax.value_and_grad(log_prob_at_high)(4.0)
+    expected = np.log(mag_to_log) + mag_to_log * (4.0 - high)
+    assert_allclose(log_prob, expected, rtol=1e-5)
+    assert_allclose(grad, mag_to_log, rtol=1e-5)
+    samples = dist.SchechterMag(alpha, 4.0, low, high).sample(random.key(0), (1000,))
+    assert jnp.all((samples >= low) & (samples <= high))
 
 
 @pytest.mark.parametrize("conc", [6.5, 8.0, 20.0])

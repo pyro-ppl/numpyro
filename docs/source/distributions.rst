@@ -897,6 +897,14 @@ RightTruncatedGamma
     :show-inheritance:
     :member-order: bysource
 
+SchechterMag
+^^^^^^^^^^^^
+.. autoclass:: numpyro.distributions.truncated.SchechterMag
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :member-order: bysource
+
 TruncatedCauchy
 ^^^^^^^^^^^^^^^
 .. autoclass:: numpyro.distributions.truncated.TruncatedCauchy
